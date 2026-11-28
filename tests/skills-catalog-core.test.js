@@ -3,21 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getDisabledSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.js";
+import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.js";
 
 const skills = [
 	{ name: "frontend-design", description: "Design polished responsive frontend interfaces" },
 	{ name: "security-audit", description: "Audit code for security vulnerabilities" },
 	{ name: "bug-diagnosis", description: "Diagnose hard bugs and failing tests" },
 ];
-
-test("per-skill settings use the latest branch state", () => {
-	assert.deepEqual(getDisabledSkills([
-		{ type: "custom", customType: "skills-catalog-disabled", data: { names: ["security-audit"] } },
-		{ type: "custom", customType: "skills-catalog-disabled", data: { names: ["bug-diagnosis", "bug-diagnosis", 4] } },
-	]), ["bug-diagnosis"]);
-	assert.deepEqual(getDisabledSkills([]), []);
-});
 
 test("session catalog setting uses the most recent state on the active branch", () => {
 	assert.equal(getLastState([

@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 const STATE_ENTRY = "skills-catalog-state";
-const DISABLED_SKILLS_ENTRY = "skills-catalog-disabled";
 const STOP_WORDS = new Set([
 	"about", "after", "also", "and", "any", "are", "can", "could", "for", "from", "have", "help", "how", "into", "make", "need", "please", "that", "the", "this", "use", "using", "with", "work",
 	"các", "có", "cho", "giúp", "khi", "là", "một", "này", "tôi", "trong", "và", "với",
@@ -16,16 +15,6 @@ export function getLastState(entries) {
 		}
 	}
 	return false;
-}
-
-export function getDisabledSkills(entries) {
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index];
-		if (entry.type === "custom" && entry.customType === DISABLED_SKILLS_ENTRY) {
-			return Array.isArray(entry.data?.names) ? [...new Set(entry.data.names.filter((name) => typeof name === "string"))] : [];
-		}
-	}
-	return [];
 }
 
 export function getAutoloadedSkills(entries) {

@@ -1,10 +1,11 @@
 {
-  "name": "pi-skills-catalog",
+  "name": "pi-config",
   "version": "1.0.0",
   "type": "module",
   "pi": {
     "extensions": [
-      "./extensions/skills-catalog.js"
+      "./extensions/skills-catalog.js",
+      "./extensions/config.js"
     ]
   },
   "scripts": {
@@ -22,5 +23,6 @@
     "@types/node": "^22.19.0",
     "typebox": "1.4.7",
     "typescript": "^7.0.2"
-  }
+  },
+  "description": "Pi extension: /config toggles skills, extensions, tools and MCP servers; the skill catalog stays out of the model context, with skill_search and conservative autoload."
 }

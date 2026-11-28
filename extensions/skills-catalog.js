@@ -1,10 +1,8 @@
-import { CustomEditor, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
-import { SettingsList } from "@earendil-works/pi-tui";
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getDisabledSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.js";
+import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.js";
 
 const STATE_ENTRY = "skills-catalog-state";
-const DISABLED_SKILLS_ENTRY = "skills-catalog-disabled";
 const MIN_AUTOLOAD_MATCHES = 2;
 const MAX_RESULTS = 8;
 
@@ -24,12 +22,6 @@ function findSlashToken(text) {
 	const index = text.length - token.length;
 	if (index > 0 && !/[\s([{<]/u.test(text[index - 1])) return undefined;
 	return { token, index };
-}
-
-function removeDisabledSkills(section, disabledSkills) {
-	return section.replace(/\n  <skill>\n    <name>([^<]+)<\/name>[\s\S]*?\n  <\/skill>/gu, (block, name) =>
-		disabledSkills.has(name) ? "" : block,
-	);
 }
 
 function installSkillsAutocompleteEditor(ui) {
@@ -56,7 +48,6 @@ function installSkillsAutocompleteEditor(ui) {
 
 export default function skillsCatalog(pi) {
 	let catalogEnabled = false;
-	let disabledSkills = new Set();
 	let skillsIndex = [];
 	let skillSlashCommands = [];
 	let autocompleteEditorInstalled = false;
@@ -64,12 +55,10 @@ export default function skillsCatalog(pi) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		const branch = ctx.sessionManager.getBranch();
 		catalogEnabled = getLastState(branch);
-		disabledSkills = new Set(getDisabledSkills(branch));
 		const skills = event.systemPromptOptions.skills ?? [];
 		skillsIndex = skills;
-		event.systemPromptOptions.skills = skills.filter((skill) => !disabledSkills.has(skill.name));
 		if (catalogEnabled && event.systemPromptOptions.sections.skills) {
-			event.systemPromptOptions.sections.skills = addSkillCatalogHint(removeDisabledSkills(event.systemPromptOptions.sections.skills, disabledSkills));
+			event.systemPromptOptions.sections.skills = addSkillCatalogHint(event.systemPromptOptions.sections.skills);
 		}
 		if (!catalogEnabled) {
 			delete event.systemPromptOptions.sections.skills;
@@ -79,7 +68,7 @@ export default function skillsCatalog(pi) {
 			// Only a user prompt carries text to match; custom-message runs (for example job notices) have none.
 			if (event.messageType === "user" && skills.length > 0) {
 				const autoloadedSkills = new Set(getAutoloadedSkills(branch));
-				const match = findAutoloadSkill(event.prompt, skills.filter((skill) => !skill.disableModelInvocation && !disabledSkills.has(skill.name) && !autoloadedSkills.has(skill.name)));
+				const match = findAutoloadSkill(event.prompt, skills.filter((skill) => !skill.disableModelInvocation && !autoloadedSkills.has(skill.name)));
 				if (match && match.matchedTerms >= MIN_AUTOLOAD_MATCHES) {
 					try {
 						return {
@@ -100,22 +89,9 @@ export default function skillsCatalog(pi) {
 	});
 
 	pi.on("context_with_system", (event) => {
-		if (catalogEnabled && !disabledSkills.size) return;
-		if (!catalogEnabled && !disabledSkills.size) {
-			for (const message of event.messages) {
-				if (message.role === "system" && message.sections?.skills) message.sections.skills = null;
-			}
-			return { messages: event.messages };
-		}
+		if (catalogEnabled) return;
 		for (const message of event.messages) {
-			if (message.role !== "system" || !message.sections) continue;
-			if (!catalogEnabled) {
-				if (message.sections.skills) message.sections.skills = null;
-				continue;
-			}
-			const section = message.sections.skills;
-			if (typeof section !== "string") continue;
-			message.sections.skills = removeDisabledSkills(section, disabledSkills);
+			if (message.role === "system" && message.sections?.skills) message.sections.skills = null;
 		}
 		return { messages: event.messages };
 	});
@@ -123,7 +99,6 @@ export default function skillsCatalog(pi) {
 	function restoreState(ctx) {
 		const branch = ctx.sessionManager.getBranch();
 		catalogEnabled = getLastState(branch);
-		disabledSkills = new Set(getDisabledSkills(branch));
 		skillSlashCommands = pi.getCommands()
 			.filter((command) => command.source === "skill")
 			.map((command) => command.name.slice("skill:".length));
@@ -178,69 +153,19 @@ export default function skillsCatalog(pi) {
 	pi.on("session_tree", (_event, ctx) => restoreState(ctx));
 
 	pi.registerCommand("skills", {
-		description: "Show the skill catalog and enable/disable skill metadata in the model context",
-		getArgumentCompletions: (prefix) => ["on", "off", "list"]
+		description: "Show or hide the skill catalog in the model context; toggle single skills in /config",
+		getArgumentCompletions: (prefix) => ["on", "off"]
 			.filter((action) => action.startsWith(prefix))
 			.map((action) => ({ value: action, label: action })),
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase();
-			if (action === "on" || action === "off") {
-				catalogEnabled = action === "on";
-				pi.appendEntry(STATE_ENTRY, { enabled: catalogEnabled });
-				ctx.ui.notify(`Skill catalog ${catalogEnabled ? "enabled" : "disabled"} for model context on the next turn.`, "info");
+			if (action !== "on" && action !== "off") {
+				ctx.ui.notify(`Usage: /skills on|off (the catalog is ${catalogEnabled ? "shown" : "hidden"}). Toggle single skills in /config.`, "info");
 				return;
 			}
-
-			if (action && action !== "list") {
-				ctx.ui.notify("Usage: /skills [on|off|list]", "warning");
-				return;
-			}
-
-			if (skillsIndex.length === 0) skillsIndex = ctx.getSystemPromptOptions().skills ?? [];
-			const skills = skillsIndex;
-			if (skills.length === 0) {
-				ctx.ui.notify("No skills are available in this session.", "info");
-				return;
-			}
-			if (ctx.mode !== "tui") {
-				ctx.ui.notify("/skills list requires TUI mode", "warning");
-				return;
-			}
-
-			const visibleSkills = skills.filter((skill) => !skill.disableModelInvocation);
-			const items = visibleSkills.map((skill) => ({
-				id: skill.name,
-				label: skill.name,
-				currentValue: disabledSkills.has(skill.name) ? "off" : "on",
-				values: ["on", "off"],
-			}));
-			if (items.length === 0) {
-				ctx.ui.notify("No model-invocable skills are available to toggle.", "info");
-				return;
-			}
-			await ctx.ui.custom((tui, _theme, _keybindings, done) => {
-				const settings = new SettingsList(
-					items,
-					Math.min(items.length, 15),
-					getSettingsListTheme(),
-					(name, value) => {
-						if (value === "off") disabledSkills.add(name);
-						else disabledSkills.delete(name);
-						pi.appendEntry(DISABLED_SKILLS_ENTRY, { names: [...disabledSkills].sort() });
-						settings.updateValue(name, value);
-					},
-					() => done(undefined),
-				);
-				return {
-					render: (width) => ["Toggle skills · Enter/Space changes · Esc closes", "", ...settings.render(width)],
-					invalidate: () => settings.invalidate(),
-					handleInput: (data) => {
-						settings.handleInput(data);
-						tui.requestRender();
-					},
-					handleMouse: (event) => settings.handleMouse(event),
-				};
-			});
+			catalogEnabled = action === "on";
+			pi.appendEntry(STATE_ENTRY, { enabled: catalogEnabled });
+			ctx.ui.notify(`Skill catalog ${catalogEnabled ? "enabled" : "disabled"} for model context on the next turn.`, "info");
 		},
 	});
 
@@ -252,7 +177,7 @@ export default function skillsCatalog(pi) {
 			query: Type.String({ description: "Task or capability to find a matching skill for" }),
 		}),
 		async execute(_toolCallId, { query }) {
-			const skills = skillsIndex.filter((skill) => !skill.disableModelInvocation && !disabledSkills.has(skill.name));
+			const skills = skillsIndex.filter((skill) => !skill.disableModelInvocation);
 			const matches = matchSkills(query, skills).slice(0, MAX_RESULTS);
 			if (matches.length === 0) {
 				return { content: [{ type: "text", text: "No matching skills found." }], details: { matches: [] } };

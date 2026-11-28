@@ -140,64 +140,40 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 	}
 });
 
-test("skills list is a scrollable toggle picker that persists branch state", async () => {
+test("/skills on and off show or hide the catalog per branch; off restores autoload", async () => {
 	const { pi, handlers, registrations } = createFakePi();
 	const branch = [];
-	const allSkills = [
-		{ name: "security-audit", description: "Audit security vulnerabilities", filePath: "/skills/security/SKILL.md" },
-		...Array.from({ length: 16 }, (_, index) => ({ name: `other-skill-${index + 1}`, description: "Other task", filePath: `/skills/other-${index + 1}/SKILL.md` })),
-		{ name: "manual-only", description: "Manual skill", filePath: "/skills/manual/SKILL.md", disableModelInvocation: true },
-	];
-	const ui = {
-		async custom(factory) {
-			const component = factory({ requestRender() {} }, {}, new KeybindingsManager(TUI_KEYBINDINGS), () => {});
-			component.handleInput("\r");
-			assert.match(component.render(80).join("\n").replace(/\u001b\[[0-9;]*m/gu, ""), /security-audit\s+off/u);
-			for (let index = 0; index < 15; index++) component.handleInput("\u001b[B");
-			assert.match(component.render(80).join("\n"), /\(16\/17\)/u);
-		},
-	};
+	const notes = [];
 	let activeBranch = branch;
-	const ctx = {
-		mode: "tui",
-		ui: { ...ui, notify() {} },
-		sessionManager: { getBranch: () => activeBranch },
-		getSystemPromptOptions: () => ({ skills: allSkills }),
-	};
+	const ctx = { ui: { notify: (message) => notes.push(message) }, sessionManager: { getBranch: () => activeBranch } };
 	pi.appendEntry = (customType, data) => branch.push({ type: "custom", customType, data });
 	skillsCatalog(pi);
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: { skills: allSkills, sections: {} } }, ctx);
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-ext-test-"));
+	const filePath = join(directory, "SKILL.md");
+	await writeFile(filePath, "---\nname: security-audit\ndescription: Audit security vulnerabilities\n---\nbody", "utf8");
+	const skills = [{ name: "security-audit", description: "Audit security vulnerabilities", filePath }];
+	try {
+	const section = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n  </skill>\n</available_skills>";
 	await registrations.commands.get("skills").handler("on", ctx);
-	await registrations.commands.get("skills").handler("list", ctx);
-	assert.deepEqual(branch.at(-1).data.names, ["security-audit"]);
-	branch.push({ type: "custom", customType: "skills-catalog-disabled", data: { names: ["security-audit"] } });
-
-	const availableSkills = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n    <description>Audit security vulnerabilities</description>\n    <location>/skills/security/SKILL.md</location>\n  </skill>\n</available_skills>";
-	activeBranch = branch;
-	const nextOptions = { skills: allSkills, sections: { skills: availableSkills } };
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: nextOptions }, ctx);
-	assert.deepEqual(nextOptions.skills.map((skill) => skill.name), allSkills.filter((skill) => skill.name !== "security-audit").map((skill) => skill.name));
-	assert.doesNotMatch(nextOptions.sections.skills, /security-audit/u);
-	const contextEvent = { messages: [{ role: "system", sections: { skills: availableSkills } }] };
-	handlers.get("context_with_system")[0](contextEvent);
-	assert.doesNotMatch(contextEvent.messages[0].sections.skills, /security-audit/u);
-	const search = await registrations.tools.get("skill_search").execute("call", { query: "audit security vulnerabilities" });
-	assert.equal(search.details.matches.length, 0);
-	const manualCallOptions = { skills: allSkills, sections: {} };
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "/skill:security-audit", systemPromptOptions: manualCallOptions }, ctx);
-	assert.equal(manualCallOptions.skills.some((skill) => skill.name === "security-audit"), false);
-	assert.equal(pi.getCommands().some((command) => command.name === "skill:security-audit"), true);
-
+	const shown = { skills, sections: { skills: section } };
+	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: shown }, ctx);
+	assert.match(shown.sections.skills, /security-audit[\s\S]*skill_search/u);
+	assert.equal(handlers.get("context_with_system")[0]({ messages: [{ role: "system", sections: { skills: section } }] }), undefined);
+	// Another branch never turned it on.
 	activeBranch = [];
 	handlers.get("session_tree")[0]({}, ctx);
-	const restoredBranchOptions = { skills: allSkills, sections: { skills: availableSkills } };
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: restoredBranchOptions }, ctx);
-	assert.equal(restoredBranchOptions.sections.skills, undefined);
-
+	const hidden = { skills, sections: { skills: section } };
+	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: hidden }, ctx);
+	assert.equal(hidden.sections.skills, undefined);
 	activeBranch = branch;
 	await registrations.commands.get("skills").handler("off", ctx);
-	const autoload = await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills: allSkills, sections: {} } }, ctx);
-	assert.equal(autoload, undefined);
+	const autoload = await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills, sections: {} } }, ctx);
+	assert.equal(autoload.message.details.skill, "security-audit");
+	await registrations.commands.get("skills").handler("list", ctx);
+	assert.match(notes.at(-1), /Usage: \/skills on\|off .*\/config/u);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("slash-prefixed input does not trigger automatic skill loading", async () => {

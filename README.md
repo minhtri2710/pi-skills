@@ -1,6 +1,6 @@
-# Pi Skills Catalog
+# Pi Config and Skills Catalog
 
-Pi extension that removes skill descriptions from the model context by default while retaining slash discovery and explicit `/skill:name` calls. It also offers an on-demand `skill_search` tool and conservative automatic loading when the prompt matches at least two non-generic terms in a skill name or description.
+Pi extensions: `/config` toggles skills, extensions, tools and MCP servers; the skill catalog extension removes skill descriptions from the model context by default while retaining slash discovery and explicit `/skill:name` calls. It also offers an on-demand `skill_search` tool and conservative automatic loading when the prompt matches at least two non-generic terms in a skill name or description.
 
 ## Install
 
@@ -11,17 +11,20 @@ pi install /Users/beowulf/Work/pi-extension/pi-skills
 Restart Pi after installing, or load for one run:
 
 ```sh
-pi --extension /Users/beowulf/Work/pi-extension/pi-skills/extensions/skills-catalog.js
+pi --extension /Users/beowulf/Work/pi-extension/pi-skills/extensions/skills-catalog.js --extension /Users/beowulf/Work/pi-extension/pi-skills/extensions/config.js
 ```
 
 ## Use
 
 - At the start of a message, type `/` or `/fragment` for Pi's native slash-command menu. After ordinary text, type a slash token such as ` /fragment` at the cursor to filter skill names available for explicit `/skill:name` invocation, including in the middle of a line. Select a result to insert `/skill:name`.
-- Run `/skills list` to open a scrollable settings list. Press Enter/Space on a skill to toggle whether the model can use it; the setting follows the current session branch. This does not disable autocomplete or manual `/skill:name` calls.
-- Run `/skills on` or `/skills off` to show or hide the remaining enabled skill catalog metadata in the model context. Per-skill toggles are independent of this catalog visibility setting.
+- Run `/config` for tabs of on/off lists. Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes.
+  - Skills and Extensions: saved as `+path` or `-path` entries in the settings that declare them, the way `pi config` does. Pi reloads when `/config` closes.
+  - Tools: this session only, kept on resume. Other extensions can change tools too, so this is not a permission.
+  - MCP: sets `enabled` in `~/.pi/agent/mcp.json` or, in a trusted project, `.pi/mcp.json`. ON means enabled, not connected.
+- Run `/skills on` or `/skills off` to show or hide the skill catalog metadata in the model context.
 - When the catalog is hidden, Pi can call `skill_search` to match installed skill names and descriptions and load `SKILL.md` content. A normal prompt matching at least two non-generic words also loads the top matching skill as a hidden session message.
 
-Skills with `disable-model-invocation: true` are excluded from model-facing skill lists and from `/skills list`, but remain available for explicit `/skill:name` calls.
+Skills with `disable-model-invocation: true` are excluded from model-facing skill lists, but remain available for explicit `/skill:name` calls.
 
 Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms and does not run for slash-command input. Each `skill_search` result is limited to 24,000 characters.
 
