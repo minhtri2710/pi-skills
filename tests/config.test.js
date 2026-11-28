@@ -115,6 +115,12 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 					assert.match(plain(view.render(80)), /\[Skills\]\s+Extensions\s+Tools\s+MCP/);
 					view.handleInput("\t");
 					assert.match(plain(view.render(80)), /\[Extensions\]/);
+					view.handleInput("\t");
+					// The Tools hint is longer than a narrow screen: it wraps instead of being cut off.
+					const narrow = plain(view.render(40)).split("\n");
+					assert.ok(narrow.every((line) => line.length <= 40));
+					assert.match(narrow.join(" "), /other extensions can change\s+tools too/);
+					view.handleInput("\u001b[Z");
 					view.handleInput("\u001b[Z");
 					view.handleInput(" ");
 					assert.match(plain(view.render(80)), /notes\s+off/);

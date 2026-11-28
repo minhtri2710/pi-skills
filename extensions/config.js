@@ -1,5 +1,5 @@
 import { CONFIG_DIR_NAME, DefaultPackageManager, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, SettingsList } from "@earendil-works/pi-tui";
+import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
@@ -155,7 +155,7 @@ export class ConfigView {
 	render(width) {
 		const tabs = this.tabs.map((tab, index) => index === this.index ? `[${tab.title}]` : ` ${tab.title} `).join(" ");
 		const tab = this.tabs[this.index];
-		return [tabs, tab.hint, "", ...(tab.items.length ? this.list.render(width) : [tab.empty])];
+		return [truncateToWidth(tabs, width), ...wrapTextWithAnsi(tab.hint, width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty])];
 	}
 
 	invalidate() { this.list.invalidate(); }
