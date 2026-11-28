@@ -111,8 +111,11 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 				notify: (message, level) => notes.push([level, message]),
 				custom: async (factory) => {
 					let closed = false;
-					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, {}, {}, () => { closed = true; });
+					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color, text) => text }, {}, () => { closed = true; });
 					assert.match(plain(view.render(80)), /\[Skills\]\s+Extensions\s+Tools\s+MCP/);
+					// Framed like /settings: a full-width border above and below.
+					const framed = plain(view.render(80)).split("\n");
+					assert.deepEqual([framed[0], framed.at(-1)], ["─".repeat(80), "─".repeat(80)]);
 					view.handleInput("\t");
 					assert.match(plain(view.render(80)), /\[Extensions\]/);
 					view.handleInput("\t");
@@ -138,7 +141,7 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 		// A save that fails is reported and the item shows its real state; nothing was saved, so Pi does not reload.
 		await writeFile(join(where.agentDir, "settings.json"), JSON.stringify({ packages: ["./pkg"] }));
 		ctx.ui.custom = async (factory) => {
-			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, {}, {}, () => {});
+			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color, text) => text }, {}, () => {});
 			view.tabs[0].toggle = async () => { throw new Error("disk full"); };
 			view.handleInput(" ");
 			await Promise.all(view.saving);

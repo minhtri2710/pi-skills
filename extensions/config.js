@@ -1,4 +1,4 @@
-import { CONFIG_DIR_NAME, DefaultPackageManager, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
@@ -108,7 +108,9 @@ export function toggleTool(pi, item, enabled) {
 
 /** Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes. */
 export class ConfigView {
-	constructor(tabs, { rows, requestRender, done, notify }) {
+	constructor(tabs, { rows, requestRender, done, notify, border = (text) => text }) {
+		/** Framed above and below like /settings; Pi's border color is passed in, as jiti gives extensions their own theme copy. */
+		this.border = new DynamicBorder(border);
 		this.tabs = tabs;
 		this.index = 0;
 		this.rows = rows;
@@ -155,7 +157,8 @@ export class ConfigView {
 	render(width) {
 		const tabs = this.tabs.map((tab, index) => index === this.index ? `[${tab.title}]` : ` ${tab.title} `).join(" ");
 		const tab = this.tabs[this.index];
-		return [truncateToWidth(tabs, width), ...wrapTextWithAnsi(tab.hint, width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty])];
+		const [line] = this.border.render(width);
+		return [line, truncateToWidth(tabs, width), ...wrapTextWithAnsi(tab.hint, width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty]), line];
 	}
 
 	invalidate() { this.list.invalidate(); }
@@ -193,7 +196,7 @@ export default function config(pi) {
 			];
 			/** @type {ConfigView | undefined} */
 			let view;
-			await ctx.ui.custom((tui, _theme, _keybindings, done) => view = new ConfigView(tabs, { rows: tui.terminal?.rows ?? 24, requestRender: () => tui.requestRender(), done, notify: (message, level) => ctx.ui.notify(message, level) }));
+			await ctx.ui.custom((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { rows: tui.terminal?.rows ?? 24, requestRender: () => tui.requestRender(), done, notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;
