@@ -198,3 +198,14 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 		await cleanup();
 	}
 });
+
+test("a long tab shows ten rows like /settings and scrolls with the selection", () => {
+	const items = Array.from({ length: 25 }, (_, index) => ({ label: `tool-${String(index).padStart(2, "0")}`, enabled: true }));
+	const view = new config.ConfigView([{ title: "Tools", items, toggle() {}, hint: "", empty: "" }], { requestRender() {}, done() {}, notify() {} });
+	const visible = () => plain(view.render(80)).match(/tool-\d\d/g);
+	assert.equal(visible().length, 10);
+	assert.equal(visible()[0], "tool-00");
+	for (let index = 0; index < 20; index++) view.handleInput("\u001b[B");
+	assert.ok(visible().includes("tool-20"));
+	assert.ok(!visible().includes("tool-00"));
+});

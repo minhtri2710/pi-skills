@@ -24,6 +24,9 @@ test("session catalog setting uses the most recent state on the active branch", 
 test("skill matching ranks name hits and avoids generic one-word autoloads", () => {
 	assert.equal(matchSkills("frontend responsive design", skills)[0].skill.name, "frontend-design");
 	assert.equal(findAutoloadSkill("please help me", skills), undefined);
+	// Two description words without a name word do not autoload.
+	assert.equal(findAutoloadSkill("failing tests again", skills), undefined);
+	assert.equal(findAutoloadSkill("bug in failing tests", skills).skill.name, "bug-diagnosis");
 	assert.equal(findAutoloadSkill("audit security vulnerabilities", skills).skill.name, "security-audit");
 	assert.equal(findAutoloadSkill("/skills list security audit", skills), undefined);
 	assert.equal(findAutoloadSkill("/skill:security-audit", skills), undefined);
@@ -57,13 +60,12 @@ test("loading a skill resolves its directory and bounds output", async () => {
 	}
 });
 
-test("autoloaded skills are tracked from branch entries across entry shapes", () => {
+test("autoloaded skills are tracked from custom message entries on the branch", () => {
 	assert.deepEqual(getAutoloadedSkills([
-		{ type: "custom", customType: "skill-autoload", details: { skill: "security-audit" } },
-		{ type: "custom", customType: "other", details: { skill: "ignored" } },
-		{ type: "custom", customType: "skill-autoload", data: { skill: "bug-diagnosis" } },
-		{ type: "message", customType: "skill-autoload", message: { details: { skill: "frontend-design" } } },
-		{ type: "custom", customType: "skill-autoload", details: { skill: "security-audit" } },
-	]), ["security-audit", "bug-diagnosis", "frontend-design"]);
+		{ type: "custom_message", customType: "skill-autoload", details: { skill: "security-audit" } },
+		{ type: "custom_message", customType: "other", details: { skill: "ignored" } },
+		{ type: "custom_message", customType: "skill-autoload", details: { skill: "bug-diagnosis" } },
+		{ type: "custom_message", customType: "skill-autoload", details: { skill: "security-audit" } },
+	]), ["security-audit", "bug-diagnosis"]);
 	assert.deepEqual(getAutoloadedSkills([]), []);
 });

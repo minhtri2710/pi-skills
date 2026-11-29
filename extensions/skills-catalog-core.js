@@ -20,10 +20,7 @@ export function getLastState(entries) {
 export function getAutoloadedSkills(entries) {
 	const names = new Set();
 	for (const entry of entries) {
-		if (entry?.customType === "skill-autoload") {
-			const skill = entry.details?.skill ?? entry.data?.skill ?? entry.message?.details?.skill;
-			if (typeof skill === "string") names.add(skill);
-		}
+		if (entry.type === "custom_message" && entry.customType === "skill-autoload" && typeof entry.details?.skill === "string") names.add(entry.details.skill);
 	}
 	return [...names];
 }
@@ -39,8 +36,9 @@ export function matchSkills(query, skills) {
 		const nameTerms = new Set(tokenize(skill.name));
 		const descriptionTerms = new Set(tokenize(skill.description));
 		const matchedTerms = [...queryTerms].filter((term) => nameTerms.has(term) || descriptionTerms.has(term));
-		const score = matchedTerms.reduce((total, term) => total + (nameTerms.has(term) ? 3 : 1), 0);
-		return { skill, score, matchedTerms: matchedTerms.length };
+		const nameMatches = matchedTerms.filter((term) => nameTerms.has(term)).length;
+		const score = matchedTerms.length + nameMatches * 2;
+		return { skill, score, matchedTerms: matchedTerms.length, nameMatches };
 	}).filter((match) => match.matchedTerms > 0)
 		.sort((left, right) => right.score - left.score || left.skill.name.localeCompare(right.skill.name));
 }
@@ -52,7 +50,8 @@ export function isExplicitSkillInvocation(prompt) {
 
 export function findAutoloadSkill(prompt, skills) {
 	if (isExplicitSkillInvocation(prompt) || prompt.trimStart().startsWith("/")) return undefined;
-	return matchSkills(prompt, skills).find((candidate) => candidate.matchedTerms >= 2);
+	// Description words alone ("config", "file", "fix") match too many prompts; a name hit ties the prompt to the skill.
+	return matchSkills(prompt, skills).find((candidate) => candidate.matchedTerms >= 2 && candidate.nameMatches > 0);
 }
 
 export function stripFrontmatter(content) {

@@ -140,12 +140,11 @@ export function toggleTool(pi, item, enabled) {
 
 /** Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes. */
 export class ConfigView {
-	constructor(tabs, { rows, requestRender, done, notify, border = (text) => text }) {
+	constructor(tabs, { requestRender, done, notify, border = (text) => text }) {
 		/** Framed above and below like /settings; Pi's border color is passed in, as jiti gives extensions their own theme copy. */
 		this.border = new DynamicBorder(border);
 		this.tabs = tabs;
 		this.index = 0;
-		this.rows = rows;
 		this.requestRender = requestRender;
 		this.done = done;
 		this.notify = notify;
@@ -158,7 +157,7 @@ export class ConfigView {
 	build() {
 		const tab = this.tabs[this.index];
 		const items = tab.items.map((item, position) => ({ id: String(position), label: item.label, description: item.description || undefined, currentValue: item.enabled ? "on" : "off", values: ["on", "off"] }));
-		return this.list = new SettingsList(items, Math.max(5, Math.min(items.length, this.rows - 8)), getSettingsListTheme(), (id, value) => this.change(tab, id, value), () => this.done(), { enableSearch: true });
+		return this.list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(), (id, value) => this.change(tab, id, value), () => this.done(), { enableSearch: true });
 	}
 
 	change(tab, id, value) {
@@ -228,7 +227,7 @@ export default function config(pi) {
 			];
 			/** @type {ConfigView | undefined} */
 			let view;
-			await ctx.ui.custom((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { rows: tui.terminal?.rows ?? 24, requestRender: () => tui.requestRender(), done, notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
+			await ctx.ui.custom((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done, notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;

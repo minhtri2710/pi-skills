@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.js";
 
 const STATE_ENTRY = "skills-catalog-state";
-const MIN_AUTOLOAD_MATCHES = 2;
 const MAX_RESULTS = 8;
 
 function isFuzzyMatch(query, value) {
@@ -69,7 +68,7 @@ export default function skillsCatalog(pi) {
 			if (event.messageType === "user" && skills.length > 0) {
 				const autoloadedSkills = new Set(getAutoloadedSkills(branch));
 				const match = findAutoloadSkill(event.prompt, skills.filter((skill) => !skill.disableModelInvocation && !autoloadedSkills.has(skill.name)));
-				if (match && match.matchedTerms >= MIN_AUTOLOAD_MATCHES) {
+				if (match) {
 					try {
 						return {
 							message: {
@@ -210,5 +209,3 @@ export default function skillsCatalog(pi) {
 		},
 	});
 }
-
-export { addSkillCatalogHint, getLastState, loadSkill, matchSkills };
