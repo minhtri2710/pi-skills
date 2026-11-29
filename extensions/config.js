@@ -1,6 +1,7 @@
 import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
 const TABS = ["Skills", "Extensions", "Tools", "MCP"];
@@ -31,14 +32,37 @@ export async function loadResources({ cwd, agentDir, projectTrusted }) {
 	return { settingsManager, skills, extensions };
 }
 
+/** Runs `task` after the earlier ones for `key`, so each reads what the one before wrote. */
+const queues = new Map();
+function serial(key, task) {
+	const run = (queues.get(key) ?? Promise.resolve()).then(task);
+	const queued = run.catch(() => {});
+	queues.set(key, queued);
+	void queued.then(() => { if (queues.get(key) === queued) queues.delete(key); });
+	return run;
+}
+
 /**
  * Enables or disables one skill or extension the way `pi config` does: a `+path` or `-path` entry in the settings that
  * declare it, top-level or in its package's filter.
  */
-export async function toggleResource(settingsManager, item, enabled, { cwd, agentDir }) {
+export function toggleResource(settingsManager, item, enabled, where) {
+	return serial(settingsManager, () => writeResource(settingsManager, item, enabled, where));
+}
+
+async function writeResource(settingsManager, item, enabled, { cwd, agentDir }) {
 	const project = item.metadata.scope === "project";
+	// Reread the files, so a change made since /config opened is kept; a file that does not parse is reported on every toggle.
+	settingsManager.drainErrors();
+	await settingsManager.reload();
+	const failed = () => {
+		const errors = settingsManager.drainErrors().filter(({ scope }) => scope === (project ? "project" : "global"));
+		if (errors.length) throw new Error(errors.map(({ error }) => error.message).join("; "));
+	};
+	failed();
 	const settings = project ? settingsManager.getProjectSettings() : settingsManager.getGlobalSettings();
-	const mark = (list, pattern) => [...list.filter((entry) => strip(entry) !== pattern), `${enabled ? "+" : "-"}${pattern}`];
+	// Only filters are replaced: a plain entry is what loads the resource (top-level) or an include (package filter).
+	const mark = (list, pattern) => [...list.filter((entry) => !/^[!+-]/.test(entry) || strip(entry) !== pattern), `${enabled ? "+" : "-"}${pattern}`];
 	if (item.metadata.origin === "top-level") {
 		const pattern = relative(item.metadata.baseDir ?? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir), item.path);
 		const next = mark(settings[item.type] ?? [], pattern);
@@ -54,8 +78,12 @@ export async function toggleResource(settingsManager, item, enabled, { cwd, agen
 		project ? settingsManager.setProjectPackages(packages) : settingsManager.setPackages(packages);
 	}
 	await settingsManager.flush();
-	const errors = settingsManager.drainErrors();
-	if (errors.length) throw new Error(errors.map(({ error }) => error.message).join("; "));
+	failed();
+}
+
+// A parse error can quote a credential from the file, so only the file is named.
+function parseMcp(file, text) {
+	try { return JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
 }
 
 const mcpFiles = ({ cwd, agentDir, projectTrusted }) => [join(agentDir, "mcp.json"), ...(projectTrusted ? [join(cwd, CONFIG_DIR_NAME, "mcp.json")] : [])];
@@ -66,9 +94,7 @@ export async function loadMcp(where) {
 	for (const file of mcpFiles(where)) {
 		let text;
 		try { text = await readFile(file, "utf8"); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") continue; throw error; }
-		// A parse error can quote a credential from the file, so only the file is named.
-		let servers;
-		try { servers = JSON.parse(text).mcpServers ?? {}; } catch { throw new Error(`${file} is not valid JSON`); }
+		const servers = parseMcp(file, text).mcpServers ?? {};
 		for (const [name, server] of Object.entries(servers)) {
 			items.push({ type: "mcp", file, name, label: name, enabled: server?.enabled !== false, description: `${server?.url ?? [server?.command, ...(server?.args ?? [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
 		}
@@ -77,17 +103,23 @@ export async function loadMcp(where) {
 }
 
 /** Sets a server's `enabled` in its file, replaced atomically with the same permissions; other content is kept. */
-export async function toggleMcp(item, enabled) {
-	const text = await readFile(item.file, "utf8");
-	const document = JSON.parse(text);
+export function toggleMcp(item, enabled) {
+	return serial(item.file, () => writeMcp(item, enabled));
+}
+
+async function writeMcp(item, enabled) {
+	// rename() would replace a symlink with a plain file, so the file it points to is replaced instead.
+	const file = await realpath(item.file);
+	const text = await readFile(file, "utf8");
+	const document = parseMcp(item.file, text);
 	const server = document.mcpServers?.[item.name];
 	if (!server) throw new Error(`${item.name} is no longer in ${item.file}; reopen /config.`);
 	if (enabled) delete server.enabled; else server.enabled = false;
 	const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
-	const temporary = `${item.file}.${process.pid}.tmp`;
+	const temporary = `${file}.${randomUUID()}.tmp`;
 	try {
-		await writeFile(temporary, `${JSON.stringify(document, null, indent)}\n`, { mode: (await stat(item.file)).mode & 0o777, flag: "wx" });
-		await rename(temporary, item.file);
+		await writeFile(temporary, `${JSON.stringify(document, null, indent)}\n`, { mode: (await stat(file)).mode & 0o777, flag: "wx" });
+		await rename(temporary, file);
 	} finally {
 		await rm(temporary, { force: true });
 	}

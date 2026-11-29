@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -61,6 +61,35 @@ test("skills and extensions toggle through the settings that declare them, and P
 	}
 });
 
+test("a toggle rereads the settings, keeps plain entries and reports an unreadable file on every toggle", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		await mkdir(join(agentDir, "extra/x"), { recursive: true });
+		await writeFile(join(agentDir, "extra/x/SKILL.md"), "---\nname: extra\ndescription: Extra\n---\nbody");
+		await mkdir(join(agentDir, "pkg/skills/other"), { recursive: true });
+		await writeFile(join(agentDir, "pkg/skills/other/SKILL.md"), "---\nname: other\ndescription: Other\n---\nbody");
+		const settings = join(agentDir, "settings.json");
+		const { settingsManager, skills } = await config.loadResources(where);
+		// Changed after /config opened: the toggle builds on this, not on the snapshot.
+		await writeFile(settings, JSON.stringify({ skills: ["extra/x/SKILL.md"], packages: [{ source: "./pkg", skills: ["skills/review/SKILL.md"] }] }));
+		const byLabel = (list, label) => list.find((item) => item.label === label);
+		await Promise.all(["notes", "review"].map((label) => config.toggleResource(settingsManager, byLabel(skills, label), false, where)));
+		const fresh = await config.loadResources(where);
+		await config.toggleResource(fresh.settingsManager, byLabel(fresh.skills, "extra"), false, where);
+		await config.toggleResource(fresh.settingsManager, byLabel(fresh.skills, "extra"), true, where);
+		const saved = JSON.parse(await readFile(settings, "utf8"));
+		assert.deepEqual(saved.skills, ["extra/x/SKILL.md", "-skills/notes/SKILL.md", "+extra/x/SKILL.md"]);
+		assert.deepEqual(saved.packages, [{ source: "./pkg", skills: ["skills/review/SKILL.md", "-skills/review/SKILL.md"] }]);
+		// The plain entries still load extra and keep the package's other skill off.
+		assert.deepEqual((await config.loadResources(where)).skills.map((item) => [item.label, item.enabled]).sort(), [["extra", true], ["notes", false], ["other", false], ["review", false]]);
+		await writeFile(settings, "{ broken");
+		for (const _ of [1, 2]) await assert.rejects(config.toggleResource(fresh.settingsManager, byLabel(fresh.skills, "notes"), true, where));
+		assert.equal(await readFile(settings, "utf8"), "{ broken");
+	} finally {
+		await cleanup();
+	}
+});
+
 test("an MCP server toggles its enabled flag in place, keeping the rest of mcp.json and its permissions", async () => {
 	const { agentDir, where, cleanup } = await fixture();
 	try {
@@ -74,8 +103,20 @@ test("an MCP server toggles its enabled flag in place, keeping the rest of mcp.j
 		assert.deepEqual(JSON.parse(text), { mcpServers: { docs: { url: "https://example.com/mcp", headers: { Authorization: "Bearer ${TOKEN}" }, enabled: false }, local: { command: "uvx", args: ["tool"] } }, extra: 1 });
 		assert.match(text, /^ {4}"mcpServers"/m);
 		assert.equal((await stat(file)).mode & 0o777, 0o600);
-		await writeFile(file, "{ broken Bearer secret");
+		// Quick toggles run in turn: neither is lost.
+		await Promise.all([config.toggleMcp(servers[0], true), config.toggleMcp(servers[1], false)]);
+		assert.deepEqual(Object.entries(JSON.parse(await readFile(file, "utf8")).mcpServers).map(([name, server]) => [name, server.enabled]), [["docs", undefined], ["local", false]]);
+		// A symlinked mcp.json stays a link; the file it points to changes.
+		const real = join(agentDir, "real-mcp.json");
+		await writeFile(real, await readFile(file, "utf8"), { mode: 0o600 });
+		await rm(file);
+		await symlink(real, file);
+		await config.toggleMcp(servers[0], false);
+		assert.ok((await lstat(file)).isSymbolicLink());
+		assert.equal(JSON.parse(await readFile(real, "utf8")).mcpServers.docs.enabled, false);
+		await writeFile(real, "{ broken Bearer secret");
 		await assert.rejects(config.loadMcp(where), (error) => !error.message.includes("secret"));
+		await assert.rejects(config.toggleMcp(servers[0], true), (error) => /is not valid JSON/.test(error.message) && !error.message.includes("secret"));
 	} finally {
 		await cleanup();
 	}
