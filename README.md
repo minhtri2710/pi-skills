@@ -11,7 +11,7 @@ pi install /Users/beowulf/Work/pi-extension/pi-config
 Restart Pi after installing, or load for one run:
 
 ```sh
-pi --extension /Users/beowulf/Work/pi-extension/pi-config/extensions/skills-catalog.js --extension /Users/beowulf/Work/pi-extension/pi-config/extensions/config.js
+pi --extension /Users/beowulf/Work/pi-extension/pi-config
 ```
 
 ## Use

@@ -4,8 +4,7 @@
   "type": "module",
   "pi": {
     "extensions": [
-      "./extensions/skills-catalog.js",
-      "./extensions/config.js"
+      "./index.js"
     ]
   },
   "scripts": {
