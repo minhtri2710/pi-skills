@@ -177,6 +177,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		name: "skill_search",
 		label: "Search Skills",
 		description: "Search installed skill names and descriptions, then load matching SKILL.md instructions on demand. Use when a task needs specialized workflow guidance.",
+		annotations: { readOnlyHint: true },
 		parameters: Type.Object({
 			query: Type.String({ description: "Task or capability to find a matching skill for" }),
 		}),
