@@ -14,7 +14,7 @@ const jiti = createJiti(import.meta.url, { alias: {
 	"@earendil-works/pi-coding-agent": join(piNodeModules, "@earendil-works/pi-coding-agent/dist/index.js"),
 	"@earendil-works/pi-tui": join(piNodeModules, "@earendil-works/pi-tui/dist/index.js"),
 } });
-const config = await jiti.import(join(import.meta.dirname, "../extensions/config.js"));
+const config = await jiti.import(join(import.meta.dirname, "../extensions/config.ts"));
 const plain = (lines) => lines.join("\n").replace(/\u001b\[[0-9;]*m/gu, "");
 
 // An agent dir with one top-level skill, one top-level extension and a local package with a skill and an extension.

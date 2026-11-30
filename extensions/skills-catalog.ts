@@ -1,11 +1,15 @@
-import { CustomEditor } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.js";
+import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.ts";
 
 const STATE_ENTRY = "skills-catalog-state";
 const MAX_RESULTS = 8;
 
-function isFuzzyMatch(query, value) {
+/** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
+type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
+
+function isFuzzyMatch(query: string, value: string) {
 	let index = 0;
 	for (const character of query) {
 		index = value.indexOf(character, index);
@@ -15,7 +19,7 @@ function isFuzzyMatch(query, value) {
 	return true;
 }
 
-function findSlashToken(text) {
+function findSlashToken(text: string) {
 	const token = text.match(/\/[^\s]*$/u)?.[0];
 	if (!token) return undefined;
 	const index = text.length - token.length;
@@ -23,14 +27,15 @@ function findSlashToken(text) {
 	return { token, index };
 }
 
-function installSkillsAutocompleteEditor(ui) {
+function installSkillsAutocompleteEditor(ui: ExtensionUIContext) {
 	const existingFactory = ui.getEditorComponent();
 	ui.setEditorComponent((tui, theme, keybindings) => {
-		const editor = existingFactory
+		const base: EditorComponent = existingFactory
 			? existingFactory(tui, theme, keybindings)
 			: new CustomEditor(tui, theme, keybindings);
+		const editor = base as AutocompleteEditor;
 		const handleInput = editor.handleInput.bind(editor);
-		editor.handleInput = function (data) {
+		editor.handleInput = function (this: AutocompleteEditor, data: string) {
 			const previousText = this.getText();
 			handleInput(data);
 			if (this.getText() === previousText) return;
@@ -45,10 +50,10 @@ function installSkillsAutocompleteEditor(ui) {
 	});
 }
 
-export default function skillsCatalog(pi) {
+export default function skillsCatalog(pi: ExtensionAPI) {
 	let catalogEnabled = false;
-	let skillsIndex = [];
-	let skillSlashCommands = [];
+	let skillsIndex: { name: string; description: string; filePath: string; disableModelInvocation?: boolean }[] = [];
+	let skillSlashCommands: string[] = [];
 	let autocompleteEditorInstalled = false;
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -61,7 +66,7 @@ export default function skillsCatalog(pi) {
 		}
 		if (!catalogEnabled) {
 			delete event.systemPromptOptions.sections.skills;
-			delete event.systemPromptOptions.skills;
+			event.systemPromptOptions.skills = [];
 			event.systemPromptOptions.sections.skill_search = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill. Skill names and descriptions are not included in the prompt.";
 
 			// Only a user prompt carries text to match; custom-message runs (for example job notices) have none.
@@ -95,7 +100,7 @@ export default function skillsCatalog(pi) {
 		return { messages: event.messages };
 	});
 
-	function restoreState(ctx) {
+	function restoreState(ctx: ExtensionContext) {
 		const branch = ctx.sessionManager.getBranch();
 		catalogEnabled = getLastState(branch);
 		skillSlashCommands = pi.getCommands()
@@ -183,7 +188,7 @@ export default function skillsCatalog(pi) {
 			}
 
 			let remaining = 24_000;
-			const blocks = [];
+			const blocks: string[] = [];
 			const failedSkills = new Set();
 			for (const { skill } of matches) {
 				if (remaining <= 0) break;

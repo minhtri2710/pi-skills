@@ -1,13 +1,22 @@
-import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager, type ExtensionAPI, type PackageSource, type PathMetadata, type ResolvedResource } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
 const TABS = ["Skills", "Extensions", "Tools", "MCP"];
-const strip = (pattern) => /^[!+-]/.test(pattern) ? pattern.slice(1) : pattern;
+type Where = { cwd: string; agentDir: string; projectTrusted: boolean };
+type ResourceItem = { type: "skills" | "extensions"; path: string; enabled: boolean; metadata: PathMetadata; label: string; description: string };
+type McpItem = { type: "mcp"; file: string; name: string; label: string; enabled: boolean; description: string };
+type ToolItem = { type: "tools"; name: string; label: string; enabled: boolean; description: string };
+type Item = { label: string; description?: string; enabled: boolean };
+/** One tab of /config: `toggle` may answer with the state Pi really applied. */
+type Tab = { title: string; items: Item[]; toggle(item: Item, enabled: boolean): unknown; hint: string; empty: string };
+// The cast is sound: a tab's toggle only ever receives items of its own list.
+const tab = <T extends Item>(title: string, items: T[], toggle: (item: T, enabled: boolean) => unknown, hint: string, empty: string): Tab => ({ title, items, toggle: (item, enabled) => toggle(item as T, enabled), hint, empty });
+const strip = (pattern: string) => /^[!+-]/.test(pattern) ? pattern.slice(1) : pattern;
 
-async function skillLabel(path) {
+async function skillLabel(path: string) {
 	const fallback = basename(path) === "SKILL.md" ? basename(dirname(path)) : basename(path).replace(/\.[^.]+$/, "");
 	try {
 		const { frontmatter } = parseFrontmatter(await readFile(path, "utf8"));
@@ -18,13 +27,13 @@ async function skillLabel(path) {
 }
 
 /** Skills and extensions as Pi resolves them from its settings; temporary ones (`-e`, `--skill`) cannot be saved. */
-export async function loadResources({ cwd, agentDir, projectTrusted }) {
+export async function loadResources({ cwd, agentDir, projectTrusted }: Where) {
 	const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
 	const resolved = await new DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve(async () => "skip");
-	const saved = (resource) => resource.metadata.scope !== "temporary";
-	const skills = await Promise.all(resolved.skills.filter(saved).map(async (resource) => ({ type: "skills", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, ...await skillLabel(resource.path) })));
+	const saved = (resource: ResolvedResource) => resource.metadata.scope !== "temporary";
+	const skills = await Promise.all(resolved.skills.filter(saved).map(async (resource): Promise<ResourceItem> => ({ type: "skills", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, ...await skillLabel(resource.path) })));
 	const roots = resolved.extensions.map((resource) => resource.metadata.packageRoot);
-	const extensions = resolved.extensions.filter(saved).map((resource) => {
+	const extensions = resolved.extensions.filter(saved).map((resource): ResourceItem => {
 		const root = resource.metadata.packageRoot;
 		const label = root ? basename(root) + (roots.filter((other) => other === root).length > 1 ? ` / ${relative(root, resource.path)}` : "") : basename(resource.path).replace(/^index\.[jt]s$/, basename(dirname(resource.path)));
 		return { type: "extensions", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, label, description: resource.metadata.source };
@@ -33,8 +42,8 @@ export async function loadResources({ cwd, agentDir, projectTrusted }) {
 }
 
 /** Runs `task` after the earlier ones for `key`, so each reads what the one before wrote. */
-const queues = new Map();
-function serial(key, task) {
+const queues = new Map<unknown, Promise<unknown>>();
+function serial<T>(key: unknown, task: () => Promise<T>): Promise<T> {
 	const run = (queues.get(key) ?? Promise.resolve()).then(task);
 	const queued = run.catch(() => {});
 	queues.set(key, queued);
@@ -46,11 +55,11 @@ function serial(key, task) {
  * Enables or disables one skill or extension the way `pi config` does: a `+path` or `-path` entry in the settings that
  * declare it, top-level or in its package's filter.
  */
-export function toggleResource(settingsManager, item, enabled, where) {
+export function toggleResource(settingsManager: SettingsManager, item: ResourceItem, enabled: boolean, where: Pick<Where, "cwd" | "agentDir">) {
 	return serial(settingsManager, () => writeResource(settingsManager, item, enabled, where));
 }
 
-async function writeResource(settingsManager, item, enabled, { cwd, agentDir }) {
+async function writeResource(settingsManager: SettingsManager, item: ResourceItem, enabled: boolean, { cwd, agentDir }: Pick<Where, "cwd" | "agentDir">) {
 	const project = item.metadata.scope === "project";
 	// Reread the files, so a change made since /config opened is kept; a file that does not parse is reported on every toggle.
 	settingsManager.drainErrors();
@@ -62,7 +71,7 @@ async function writeResource(settingsManager, item, enabled, { cwd, agentDir }) 
 	failed();
 	const settings = project ? settingsManager.getProjectSettings() : settingsManager.getGlobalSettings();
 	// Only filters are replaced: a plain entry is what loads the resource (top-level) or an include (package filter).
-	const mark = (list, pattern) => [...list.filter((entry) => !/^[!+-]/.test(entry) || strip(entry) !== pattern), `${enabled ? "+" : "-"}${pattern}`];
+	const mark = (list: string[], pattern: string) => [...list.filter((entry) => !/^[!+-]/.test(entry) || strip(entry) !== pattern), `${enabled ? "+" : "-"}${pattern}`];
 	if (item.metadata.origin === "top-level") {
 		const pattern = relative(item.metadata.baseDir ?? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir), item.path);
 		const next = mark(settings[item.type] ?? [], pattern);
@@ -72,7 +81,8 @@ async function writeResource(settingsManager, item, enabled, { cwd, agentDir }) 
 		const packages = [...(settings.packages ?? [])];
 		const index = packages.findIndex((entry) => (typeof entry === "string" ? entry : entry.source) === item.metadata.source);
 		if (index < 0) throw new Error(`${item.metadata.source} is no longer in the settings; reopen /config.`);
-		const entry = typeof packages[index] === "string" ? { source: packages[index] } : { ...packages[index] };
+		const current = packages[index];
+		const entry: Exclude<PackageSource, string> = typeof current === "string" ? { source: current } : { ...current };
 		entry[item.type] = mark(entry[item.type] ?? [], relative(item.metadata.baseDir ?? dirname(item.path), item.path));
 		packages[index] = entry;
 		project ? settingsManager.setProjectPackages(packages) : settingsManager.setPackages(packages);
@@ -82,18 +92,19 @@ async function writeResource(settingsManager, item, enabled, { cwd, agentDir }) 
 }
 
 // A parse error can quote a credential from the file, so only the file is named.
-function parseMcp(file, text) {
+type McpServer = { enabled?: boolean; url?: string; command?: string; args?: string[] };
+function parseMcp(file: string, text: string): { mcpServers?: Record<string, McpServer | undefined> } {
 	try { return JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
 }
 
-const mcpFiles = ({ cwd, agentDir, projectTrusted }) => [join(agentDir, "mcp.json"), ...(projectTrusted ? [join(cwd, CONFIG_DIR_NAME, "mcp.json")] : [])];
+const mcpFiles = ({ cwd, agentDir, projectTrusted }: Where) => [join(agentDir, "mcp.json"), ...(projectTrusted ? [join(cwd, CONFIG_DIR_NAME, "mcp.json")] : [])];
 
 /** MCP servers in the user's and, in a trusted project, the project's `mcp.json`; ON means enabled, not connected. */
-export async function loadMcp(where) {
-	const items = [];
+export async function loadMcp(where: Where) {
+	const items: McpItem[] = [];
 	for (const file of mcpFiles(where)) {
-		let text;
-		try { text = await readFile(file, "utf8"); } catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") continue; throw error; }
+		let text: string;
+		try { text = await readFile(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
 		const servers = parseMcp(file, text).mcpServers ?? {};
 		for (const [name, server] of Object.entries(servers)) {
 			items.push({ type: "mcp", file, name, label: name, enabled: server?.enabled !== false, description: `${server?.url ?? [server?.command, ...(server?.args ?? [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
@@ -103,11 +114,11 @@ export async function loadMcp(where) {
 }
 
 /** Sets a server's `enabled` in its file, replaced atomically with the same permissions; other content is kept. */
-export function toggleMcp(item, enabled) {
+export function toggleMcp(item: McpItem, enabled: boolean) {
 	return serial(item.file, () => writeMcp(item, enabled));
 }
 
-async function writeMcp(item, enabled) {
+async function writeMcp(item: McpItem, enabled: boolean) {
 	// rename() would replace a symlink with a plain file, so the file it points to is replaced instead.
 	const file = await realpath(item.file);
 	const text = await readFile(file, "utf8");
@@ -126,13 +137,13 @@ async function writeMcp(item, enabled) {
 }
 
 /** Tools for this session, as `setActiveTools()` changes them; Pi records the loadout, so a resumed session keeps it. */
-export function loadTools(pi) {
+export function loadTools(pi: ExtensionAPI) {
 	const active = new Set(pi.getActiveTools());
-	return pi.getAllTools().filter((tool) => tool.exposure !== "hidden").map((tool) => ({ type: "tools", name: tool.name, label: tool.name, enabled: active.has(tool.name), description: (tool.description ?? "").split("\n")[0] }))
+	return pi.getAllTools().filter((tool) => tool.exposure !== "hidden").map((tool): ToolItem => ({ type: "tools", name: tool.name, label: tool.name, enabled: active.has(tool.name), description: (tool.description ?? "").split("\n")[0] }))
 		.sort((a, b) => a.label.localeCompare(b.label));
 }
 
-export function toggleTool(pi, item, enabled) {
+export function toggleTool(pi: ExtensionAPI, item: ToolItem, enabled: boolean) {
 	const active = pi.getActiveTools();
 	pi.setActiveTools(enabled ? [...active, item.name] : active.filter((name) => name !== item.name));
 	if (pi.getActiveTools().includes(item.name) !== enabled) throw new Error(`Pi did not ${enabled ? "activate" : "deactivate"} ${item.name}.`);
@@ -140,8 +151,17 @@ export function toggleTool(pi, item, enabled) {
 
 /** Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes. */
 export class ConfigView {
-	constructor(tabs, { requestRender, done, notify, border = (text) => text }) {
-		/** Framed above and below like /settings; Pi's border color is passed in, as jiti gives extensions their own theme copy. */
+	border: DynamicBorder;
+	tabs: Tab[];
+	index: number;
+	requestRender: () => void;
+	done: () => void;
+	notify: (message: string, level: "info" | "warning" | "error") => void;
+	saving: Set<Promise<void>>;
+	list!: SettingsList;
+
+	constructor(tabs: Tab[], { requestRender, done, notify, border = (text) => text }: { requestRender: () => void; done: () => void; notify: ConfigView["notify"]; border?: (text: string) => string }) {
+		/** Framed above and below like /settings, in the theme the host passes to ctx.ui.custom(). */
 		this.border = new DynamicBorder(border);
 		this.tabs = tabs;
 		this.index = 0;
@@ -150,7 +170,6 @@ export class ConfigView {
 		this.notify = notify;
 		/** Saves still running; /config waits for them after it closes. */
 		this.saving = new Set();
-		/** @type {SettingsList} */
 		this.list = this.build();
 	}
 
@@ -160,10 +179,11 @@ export class ConfigView {
 		return this.list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(), (id, value) => this.change(tab, id, value), () => this.done(), { enableSearch: true });
 	}
 
-	change(tab, id, value) {
+	change(tab: Tab, id: string, value: string) {
 		const item = tab.items[Number(id)];
 		const enabled = value === "on";
-		const save = Promise.resolve().then(() => tab.toggle(item, enabled)).then((actual = enabled) => {
+		const save = Promise.resolve().then(() => tab.toggle(item, enabled)).then((result) => {
+			const actual = typeof result === "boolean" ? result : enabled;
 			item.enabled = actual;
 			if (actual !== enabled) this.notify(`${item.label}: Pi does not apply a filter here; it stays ${actual ? "on" : "off"}.`, "warning");
 		}, (error) => {
@@ -176,7 +196,7 @@ export class ConfigView {
 		this.saving.add(save);
 	}
 
-	handleInput(data) {
+	handleInput(data: string) {
 		const step = matchesKey(data, Key.tab) ? 1 : matchesKey(data, Key.shift("tab")) ? -1 : 0;
 		if (step) {
 			this.index = (this.index + step + this.tabs.length) % this.tabs.length;
@@ -185,7 +205,7 @@ export class ConfigView {
 		this.requestRender();
 	}
 
-	render(width) {
+	render(width: number): string[] {
 		const tabs = this.tabs.map((tab, index) => index === this.index ? `[${tab.title}]` : ` ${tab.title} `).join(" ");
 		const tab = this.tabs[this.index];
 		const [line] = this.border.render(width);
@@ -195,7 +215,7 @@ export class ConfigView {
 	invalidate() { this.list.invalidate(); }
 }
 
-export default function config(pi) {
+export default function config(pi: ExtensionAPI) {
 	pi.registerCommand("config", {
 		description: "Toggle skills, extensions, tools and MCP servers",
 		handler: async (_args, ctx) => {
@@ -204,30 +224,30 @@ export default function config(pi) {
 				return;
 			}
 			const where = { cwd: ctx.cwd, agentDir: getAgentDir(), projectTrusted: ctx.isProjectTrusted() };
-			let resources, servers;
+			let loaded;
 			try {
-				[resources, servers] = await Promise.all([loadResources(where), loadMcp(where)]);
+				loaded = await Promise.all([loadResources(where), loadMcp(where)]);
 			} catch (error) {
 				ctx.ui.notify(`Could not read the configuration: ${error instanceof Error ? error.message : String(error)}`, "error");
 				return;
 			}
+			const [resources, servers] = loaded;
 			let reload = false;
 			// A resource toggle is read back from Pi, so a filter Pi ignores shows as such instead of a false "off".
-			const resource = async (item, enabled) => {
+			const resource = async (item: ResourceItem, enabled: boolean) => {
 				await toggleResource(resources.settingsManager, item, enabled, where);
 				reload = true;
 				const fresh = await loadResources(where);
 				return fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
 			};
 			const tabs = [
-				{ title: TABS[0], items: resources.skills, toggle: resource, hint: "Saved to settings; Pi reloads when /config closes.", empty: "No skills" },
-				{ title: TABS[1], items: resources.extensions, toggle: resource, hint: "Saved to settings; Pi reloads when /config closes.", empty: "No extensions" },
-				{ title: TABS[2], items: loadTools(pi), toggle: (item, enabled) => toggleTool(pi, item, enabled), hint: "This session only, kept on resume. Not a permission: other extensions can change tools too.", empty: "No tools" },
-				{ title: TABS[3], items: servers, toggle: async (item, enabled) => { await toggleMcp(item, enabled); reload = true; }, hint: "Saved to mcp.json; ON means enabled, not connected (see /mcp).", empty: "No MCP servers" },
+				tab(TABS[0], resources.skills, resource, "Saved to settings; Pi reloads when /config closes.", "No skills"),
+				tab(TABS[1], resources.extensions, resource, "Saved to settings; Pi reloads when /config closes.", "No extensions"),
+				tab(TABS[2], loadTools(pi), (item, enabled) => toggleTool(pi, item, enabled), "This session only, kept on resume. Not a permission: other extensions can change tools too.", "No tools"),
+				tab(TABS[3], servers, async (item, enabled) => { await toggleMcp(item, enabled); reload = true; }, "Saved to mcp.json; ON means enabled, not connected (see /mcp).", "No MCP servers"),
 			];
-			/** @type {ConfigView | undefined} */
-			let view;
-			await ctx.ui.custom((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done, notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
+			let view: ConfigView | undefined;
+			await ctx.ui.custom<void>((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done: () => done(), notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;

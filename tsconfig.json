@@ -9,12 +9,10 @@
     "types": [
       "node"
     ],
-    "allowJs": true,
-    "checkJs": true,
-    "noImplicitAny": false
+    "allowImportingTsExtensions": true
   },
   "include": [
-    "index.js",
-    "extensions/*.js"
+    "index.ts",
+    "extensions/*.ts"
   ]
 }

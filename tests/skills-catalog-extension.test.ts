@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const extensionPath = join(import.meta.dirname, "../extensions/skills-catalog.js");
+const extensionPath = join(import.meta.dirname, "../extensions/skills-catalog.ts");
 const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent");
 const piRelease = join(agentDir, "install/releases", (await readFile(join(agentDir, "install/current-version"), "utf8")).trim());
 const piNodeModules = join(piRelease, "node_modules");
@@ -80,7 +80,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		ctx.getSystemPromptOptions = () => options;
 		await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: options }, ctx);
 		assert.equal(options.sections.skills, undefined);
-		assert.equal(options.skills, undefined);
+		assert.deepEqual(options.skills, []);
 		assert.equal(autocompleteProviders.length, 1);
 		const autocomplete = autocompleteProviders[0]({
 			getSuggestions: async () => null,
