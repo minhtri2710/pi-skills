@@ -1,45 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import skillsCatalog from "../extensions/skills-catalog.ts";
 
-const extensionPath = join(import.meta.dirname, "../extensions/skills-catalog.ts");
-const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent");
-const piRelease = join(agentDir, "install/releases", (await readFile(join(agentDir, "install/current-version"), "utf8")).trim());
-const piNodeModules = join(piRelease, "node_modules");
-const { createJiti } = await import(pathToFileURL(join(piNodeModules, "jiti/lib/jiti.mjs")).href);
-const { KeybindingsManager, TUI_KEYBINDINGS } = await import(pathToFileURL(join(piNodeModules, "@earendil-works/pi-tui/dist/index.js")).href);
-const { CustomEditor } = await import(pathToFileURL(join(piNodeModules, "@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-editor.js")).href);
-const { initTheme } = await import(pathToFileURL(join(piNodeModules, "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href);
 initTheme();
-const jiti = createJiti(import.meta.url, {
-	alias: {
-		typebox: join(piNodeModules, "typebox/build/index.mjs"),
-		"@earendil-works/pi-coding-agent": join(piNodeModules, "@earendil-works/pi-coding-agent/dist/index.js"),
-		"@earendil-works/pi-tui": join(piNodeModules, "@earendil-works/pi-tui/dist/index.js"),
-	},
-});
-const skillsCatalog = await jiti.import(extensionPath, { default: true });
 
 function createFakePi() {
-	const handlers = new Map();
+	const handlers = new Map<string, any[]>();
 	const commands = [{
 		name: "skill:security-audit",
 		description: "Audit code for security vulnerabilities",
 		source: "skill",
 		sourceInfo: { path: "/skills/security-audit/SKILL.md", baseDir: "/skills/security-audit" },
 	}];
-	const registrations = { commands: new Map(), tools: new Map() };
-	const pi = {
-		on(name, handler) {
+	const registrations = { commands: new Map<string, any>(), tools: new Map<string, any>() };
+	const pi: any = {
+		on(name: string, handler: any) {
 			const eventHandlers = handlers.get(name) ?? [];
 			eventHandlers.push(handler);
 			handlers.set(name, eventHandlers);
 		},
-		registerCommand(name, options) { registrations.commands.set(name, options); },
-		registerTool(tool) { registrations.tools.set(tool.name, tool); },
+		registerCommand(name: string, options: any) { registrations.commands.set(name, options); },
+		registerTool(tool: any) { registrations.tools.set(tool.name, tool); },
 		getCommands() { return commands; },
 		appendEntry() {},
 	};
@@ -58,33 +44,34 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		commands[0].sourceInfo.path = filePath;
 		commands[0].sourceInfo.baseDir = skillDir;
 		skillsCatalog(pi);
-		const autocompleteProviders = [];
-		let editorFactory;
+		const autocompleteProviders: any[] = [];
+		let editorFactory: any;
 		let existingEditorFactoryCalls = 0;
-		let currentEditorFactory = (tui, theme, keybindings) => {
+		let currentEditorFactory = (tui: any, theme: any, keybindings: any) => {
 			existingEditorFactoryCalls++;
 			return new CustomEditor(tui, theme, keybindings);
-		};		const branch = [];
-		const ctx = {
+		};
+		const branch: any[] = [];
+		const ctx: any = {
 			cwd: directory,
 			sessionManager: { getBranch: () => branch },
 			ui: {
-				addAutocompleteProvider: (factory) => autocompleteProviders.push(factory),
+				addAutocompleteProvider: (factory: any) => autocompleteProviders.push(factory),
 				getEditorComponent: () => currentEditorFactory,
-				setEditorComponent: (factory) => { editorFactory = currentEditorFactory = factory; }
+				setEditorComponent: (factory: any) => { editorFactory = currentEditorFactory = factory; },
 			},
 			getSystemPromptOptions: () => ({ skills: [{ name: "security-audit" }] }),
 		};
-		await handlers.get("session_start")[0]({ type: "session_start", reason: "startup" }, ctx);
-		const options = { skills: [{ name: "security-audit", description: "Audit code for security vulnerabilities", filePath, baseDir: skillDir }], sections: { skills: "<available_skills>private</available_skills>" } };
+		await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+		const options: any = { skills: [{ name: "security-audit", description: "Audit code for security vulnerabilities", filePath, baseDir: skillDir }], sections: { skills: "<available_skills>private</available_skills>" } };
 		ctx.getSystemPromptOptions = () => options;
-		await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: options }, ctx);
+		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: options }, ctx);
 		assert.equal(options.sections.skills, undefined);
 		assert.deepEqual(options.skills, []);
 		assert.equal(autocompleteProviders.length, 1);
 		const autocomplete = autocompleteProviders[0]({
 			getSuggestions: async () => null,
-			applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+			applyCompletion(lines: string[], cursorLine: number, cursorCol: number) {
 				return { lines, cursorLine, cursorCol };
 			},
 		});
@@ -113,7 +100,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 
 		const liveEditor = editorFactory(
 			{ terminal: { rows: 24 }, requestRender() {} },
-			{ borderColor: (value) => value, selectList: {} },
+			{ borderColor: (value: string) => value, selectList: {} },
 			new KeybindingsManager(TUI_KEYBINDINGS),
 		);
 		assert.equal(existingEditorFactoryCalls, 1);
@@ -131,8 +118,25 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		const result = await registrations.tools.get("skill_search").execute("call", { query: "audit security vulnerabilities" });
 		assert.match(result.content[0].text, /# Security audit/);
 		assert.equal(result.details.matches[0].name, "security-audit");
+		// details.matches lists only skills actually loaded within the 24,000-char budget.
+		const bigPath = join(directory, "big.md");
+		await writeFile(bigPath, "x".repeat(30_000), "utf8");
+		await handlers.get("before_agent_start")![0]({
+			messageType: "user",
+			prompt: "ordinary",
+			systemPromptOptions: {
+				skills: [
+					{ name: "alpha-audit", description: "Audit security", filePath: bigPath },
+					{ name: "beta-audit", description: "Audit security", filePath },
+				],
+				sections: {},
+			},
+		}, ctx);
+		const budgeted = await registrations.tools.get("skill_search").execute("call", { query: "audit security" });
+		assert.deepEqual(budgeted.details.matches.map((m: any) => m.name), ["alpha-audit"]);
+
 		const manualOnly = { name: "manual-only", description: "Manual only security instruction", filePath, disableModelInvocation: true };
-		await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: { skills: [manualOnly], sections: {} } }, ctx);
+		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: { skills: [manualOnly], sections: {} } }, ctx);
 		const manualSearch = await registrations.tools.get("skill_search").execute("call", { query: "manual only security" });
 		assert.equal(manualSearch.details.matches.length, 0);
 	} finally {
@@ -142,35 +146,35 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 
 test("/skills on and off show or hide the catalog per branch; off restores autoload", async () => {
 	const { pi, handlers, registrations } = createFakePi();
-	const branch = [];
-	const notes = [];
+	const branch: any[] = [];
+	const notes: string[] = [];
 	let activeBranch = branch;
-	const ctx = { ui: { notify: (message) => notes.push(message) }, sessionManager: { getBranch: () => activeBranch } };
-	pi.appendEntry = (customType, data) => branch.push({ type: "custom", customType, data });
+	const ctx: any = { ui: { notify: (message: string) => notes.push(message) }, sessionManager: { getBranch: () => activeBranch } };
+	pi.appendEntry = (customType: string, data: unknown) => branch.push({ type: "custom", customType, data });
 	skillsCatalog(pi);
 	const directory = await mkdtemp(join(tmpdir(), "pi-skills-ext-test-"));
 	const filePath = join(directory, "SKILL.md");
 	await writeFile(filePath, "---\nname: security-audit\ndescription: Audit security vulnerabilities\n---\nbody", "utf8");
 	const skills = [{ name: "security-audit", description: "Audit security vulnerabilities", filePath }];
 	try {
-	const section = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n  </skill>\n</available_skills>";
-	await registrations.commands.get("skills").handler("on", ctx);
-	const shown = { skills, sections: { skills: section } };
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: shown }, ctx);
-	assert.match(shown.sections.skills, /security-audit[\s\S]*skill_search/u);
-	assert.equal(handlers.get("context_with_system")[0]({ messages: [{ role: "system", sections: { skills: section } }] }), undefined);
-	// Another branch never turned it on.
-	activeBranch = [];
-	handlers.get("session_tree")[0]({}, ctx);
-	const hidden = { skills, sections: { skills: section } };
-	await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: hidden }, ctx);
-	assert.equal(hidden.sections.skills, undefined);
-	activeBranch = branch;
-	await registrations.commands.get("skills").handler("off", ctx);
-	const autoload = await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills, sections: {} } }, ctx);
-	assert.equal(autoload.message.details.skill, "security-audit");
-	await registrations.commands.get("skills").handler("list", ctx);
-	assert.match(notes.at(-1), /Usage: \/skills on\|off .*\/config/u);
+		const section = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n  </skill>\n</available_skills>";
+		await registrations.commands.get("skills").handler("on", ctx);
+		const shown: any = { skills, sections: { skills: section } };
+		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: shown }, ctx);
+		assert.match(shown.sections.skills, /security-audit[\s\S]*skill_search/u);
+		assert.equal(handlers.get("context_with_system")![0]({ messages: [{ role: "system", sections: { skills: section } }] }), undefined);
+		// Another branch never turned it on.
+		activeBranch = [];
+		handlers.get("session_tree")![0]({}, ctx);
+		const hidden: any = { skills, sections: { skills: section } };
+		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: hidden }, ctx);
+		assert.equal(hidden.sections.skills, undefined);
+		activeBranch = branch;
+		await registrations.commands.get("skills").handler("off", ctx);
+		const autoload = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills, sections: {} } }, ctx);
+		assert.equal(autoload.message.details.skill, "security-audit");
+		await registrations.commands.get("skills").handler("list", ctx);
+		assert.match(notes.at(-1)!, /Usage: \/skills on\|off .*\/config/u);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
@@ -179,19 +183,19 @@ test("/skills on and off show or hide the catalog per branch; off restores autol
 test("slash-prefixed input does not trigger automatic skill loading", async () => {
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
-	const ctx = { sessionManager: { getBranch: () => [] } };
+	const ctx: any = { sessionManager: { getBranch: () => [] } };
 	const options = { skills: [{ name: "security-audit", description: "Audit security vulnerabilities", filePath: "/skills/security/SKILL.md" }], sections: { skills: "<available_skills>security audit</available_skills>" } };
-	const result = await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: "/skills list security audit", systemPromptOptions: options }, ctx);
+	const result = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "/skills list security audit", systemPromptOptions: options }, ctx);
 	assert.equal(result, undefined);
-	const explicitSkill = await handlers.get("before_agent_start")[0]({ messageType: "user", prompt: '<skill name="security-audit">instructions</skill>', systemPromptOptions: options }, ctx);
+	const explicitSkill = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: '<skill name="security-audit">instructions</skill>', systemPromptOptions: options }, ctx);
 	assert.equal(explicitSkill, undefined);
 });
 
 test("a run started by a custom message skips autoload without a prompt", async () => {
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
-	const ctx = { sessionManager: { getBranch: () => [] } };
+	const ctx: any = { sessionManager: { getBranch: () => [] } };
 	const options = { skills: [{ name: "security-audit", description: "Audit security vulnerabilities", filePath: "/skills/security/SKILL.md" }], sections: {} };
-	const result = await handlers.get("before_agent_start")[0]({ messageType: "custom", message: { customType: "background-bash", content: "audit security vulnerabilities" }, systemPromptOptions: options }, ctx);
+	const result = await handlers.get("before_agent_start")![0]({ messageType: "custom", message: { customType: "background-bash", content: "audit security vulnerabilities" }, systemPromptOptions: options }, ctx);
 	assert.equal(result, undefined);
 });

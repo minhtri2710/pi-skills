@@ -1,21 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import * as config from "../extensions/config.ts";
 
-const realAgentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent");
-const piNodeModules = join(realAgentDir, "install/releases", (await readFile(join(realAgentDir, "install/current-version"), "utf8")).trim(), "node_modules");
-const { createJiti } = await import(pathToFileURL(join(piNodeModules, "jiti/lib/jiti.mjs")).href);
-const { initTheme } = await import(pathToFileURL(join(piNodeModules, "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href);
 initTheme();
-const jiti = createJiti(import.meta.url, { alias: {
-	"@earendil-works/pi-coding-agent": join(piNodeModules, "@earendil-works/pi-coding-agent/dist/index.js"),
-	"@earendil-works/pi-tui": join(piNodeModules, "@earendil-works/pi-tui/dist/index.js"),
-} });
-const config = await jiti.import(join(import.meta.dirname, "../extensions/config.ts"));
-const plain = (lines) => lines.join("\n").replace(/\u001b\[[0-9;]*m/gu, "");
+const plain = (lines: string[]) => lines.join("\n").replace(/\u001b\[[0-9;]*m/gu, "");
 
 // An agent dir with one top-level skill, one top-level extension and a local package with a skill and an extension.
 async function fixture() {
@@ -53,9 +45,9 @@ test("skills and extensions toggle through the settings that declare them, and P
 		assert.deepEqual(saved.skills, ["-skills/notes/SKILL.md"]);
 		assert.deepEqual(saved.packages, [{ source: "./pkg", skills: ["-skills/review/SKILL.md"], extensions: ["-extensions/a.js"] }]);
 		// Turning one back on replaces its entry instead of adding a second.
-		await config.toggleResource(off.settingsManager, off.skills.find((item) => item.label === "notes"), true, where);
+		await config.toggleResource(off.settingsManager, off.skills.find((item) => item.label === "notes")!, true, where);
 		assert.deepEqual(JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8")).skills, ["+skills/notes/SKILL.md"]);
-		assert.equal((await config.loadResources(where)).skills.find((item) => item.label === "notes").enabled, true);
+		assert.equal((await config.loadResources(where)).skills.find((item) => item.label === "notes")?.enabled, true);
 	} finally {
 		await cleanup();
 	}
@@ -72,7 +64,7 @@ test("a toggle rereads the settings, keeps plain entries and reports an unreadab
 		const { settingsManager, skills } = await config.loadResources(where);
 		// Changed after /config opened: the toggle builds on this, not on the snapshot.
 		await writeFile(settings, JSON.stringify({ skills: ["extra/x/SKILL.md"], packages: [{ source: "./pkg", skills: ["skills/review/SKILL.md"] }] }));
-		const byLabel = (list, label) => list.find((item) => item.label === label);
+		const byLabel = <T extends { label: string }>(list: T[], label: string) => list.find((item) => item.label === label)!;
 		await Promise.all(["notes", "review"].map((label) => config.toggleResource(settingsManager, byLabel(skills, label), false, where)));
 		const fresh = await config.loadResources(where);
 		await config.toggleResource(fresh.settingsManager, byLabel(fresh.skills, "extra"), false, where);
@@ -105,7 +97,7 @@ test("an MCP server toggles its enabled flag in place, keeping the rest of mcp.j
 		assert.equal((await stat(file)).mode & 0o777, 0o600);
 		// Quick toggles run in turn: neither is lost.
 		await Promise.all([config.toggleMcp(servers[0], true), config.toggleMcp(servers[1], false)]);
-		assert.deepEqual(Object.entries(JSON.parse(await readFile(file, "utf8")).mcpServers).map(([name, server]) => [name, server.enabled]), [["docs", undefined], ["local", false]]);
+		assert.deepEqual(Object.entries(JSON.parse(await readFile(file, "utf8")).mcpServers as Record<string, { enabled?: boolean }>).map(([name, server]) => [name, server.enabled]), [["docs", undefined], ["local", false]]);
 		// A symlinked mcp.json stays a link; the file it points to changes.
 		const real = join(agentDir, "real-mcp.json");
 		await writeFile(real, await readFile(file, "utf8"), { mode: 0o600 });
@@ -115,8 +107,12 @@ test("an MCP server toggles its enabled flag in place, keeping the rest of mcp.j
 		assert.ok((await lstat(file)).isSymbolicLink());
 		assert.equal(JSON.parse(await readFile(real, "utf8")).mcpServers.docs.enabled, false);
 		await writeFile(real, "{ broken Bearer secret");
-		await assert.rejects(config.loadMcp(where), (error) => !error.message.includes("secret"));
-		await assert.rejects(config.toggleMcp(servers[0], true), (error) => /is not valid JSON/.test(error.message) && !error.message.includes("secret"));
+		await assert.rejects(config.loadMcp(where), (error: Error) => !error.message.includes("secret"));
+		await assert.rejects(config.toggleMcp(servers[0], true), (error: Error) => /is not valid JSON/.test(error.message) && !error.message.includes("secret"));
+		for (const bad of ["null", "[]", JSON.stringify({ mcpServers: "bad" })]) {
+			await writeFile(real, bad);
+			await assert.rejects(config.loadMcp(where), /is not valid JSON/);
+		}
 	} finally {
 		await cleanup();
 	}
@@ -127,32 +123,33 @@ test("tools toggle for the session, and hidden tools are not listed", () => {
 	const pi = {
 		getAllTools: () => [{ name: "read", description: "Read files\nmore" }, { name: "bash" }, { name: "web" }, { name: "secret", exposure: "hidden" }],
 		getActiveTools: () => active,
-		setActiveTools: (names) => { active = names; },
-	};
+		setActiveTools: (names: string[]) => { active = names; },
+	} as any;
 	const tools = config.loadTools(pi);
 	assert.deepEqual(tools.map((tool) => [tool.name, tool.enabled]), [["bash", true], ["read", true], ["web", false]]);
-	assert.equal(tools.find((tool) => tool.name === "read").description, "Read files");
-	config.toggleTool(pi, tools.find((tool) => tool.name === "web"), true);
-	config.toggleTool(pi, tools.find((tool) => tool.name === "bash"), false);
+	assert.equal(tools.find((tool) => tool.name === "read")?.description, "Read files");
+	config.toggleTool(pi, tools.find((tool) => tool.name === "web")!, true);
+	config.toggleTool(pi, tools.find((tool) => tool.name === "bash")!, false);
 	assert.deepEqual(active, ["read", "web"]);
-	assert.throws(() => config.toggleTool({ ...pi, setActiveTools: () => {} }, tools.find((tool) => tool.name === "read"), false), /did not deactivate/);
+	assert.throws(() => config.toggleTool({ ...pi, setActiveTools: () => {} }, tools.find((tool) => tool.name === "read")!, false), /did not deactivate/);
 });
 
 test("/config shows tabs, toggles the selected item, reports a failed save and reloads Pi once it closes", async () => {
-	const handlers = {};
-	config.default({ registerCommand: (name, command) => { handlers[name] = command; }, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {} });
+	const handlers: Record<string, any> = {};
+	config.default({ registerCommand: (name: string, command: any) => { handlers[name] = command; }, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {} } as any);
 	const { where, cleanup } = await fixture();
-	const notes = [];
+	const notes: [string, string][] = [];
 	let reloaded = 0;
+	const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
 	try {
-		const ctx = {
+		const ctx: any = {
 			mode: "tui", cwd: where.cwd, isProjectTrusted: () => false,
 			waitForIdle: async () => {}, reload: async () => { reloaded++; },
 			ui: {
-				notify: (message, level) => notes.push([level, message]),
-				custom: async (factory) => {
+				notify: (message: string, level: string) => notes.push([level, message]),
+				custom: async (factory: any) => {
 					let closed = false;
-					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color, text) => text }, {}, () => { closed = true; });
+					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text }, {}, () => { closed = true; });
 					assert.match(plain(view.render(80)), /\[Skills\]\s+Extensions\s+Tools\s+MCP/);
 					// Framed like /settings: a full-width border above and below.
 					const framed = plain(view.render(80)).split("\n");
@@ -181,8 +178,8 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 		assert.deepEqual(JSON.parse(await readFile(join(where.agentDir, "settings.json"), "utf8")).skills, ["-skills/notes/SKILL.md"]);
 		// A save that fails is reported and the item shows its real state; nothing was saved, so Pi does not reload.
 		await writeFile(join(where.agentDir, "settings.json"), JSON.stringify({ packages: ["./pkg"] }));
-		ctx.ui.custom = async (factory) => {
-			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color, text) => text }, {}, () => {});
+		ctx.ui.custom = async (factory: any) => {
+			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text }, {}, () => {});
 			view.tabs[0].toggle = async () => { throw new Error("disk full"); };
 			view.handleInput(" ");
 			await Promise.all(view.saving);
@@ -192,9 +189,10 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 		assert.deepEqual(notes.at(-1), ["error", "notes: disk full"]);
 		assert.equal(reloaded, 1);
 		await handlers.config.handler("", { ...ctx, mode: "print" });
-		assert.match(notes.at(-1)[1], /interactive/);
+		assert.match(notes.at(-1)![1], /interactive/);
 	} finally {
-		process.env.PI_CODING_AGENT_DIR = realAgentDir;
+		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
 		await cleanup();
 	}
 });
@@ -202,7 +200,7 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 test("a long tab shows ten rows like /settings and scrolls with the selection", () => {
 	const items = Array.from({ length: 25 }, (_, index) => ({ label: `tool-${String(index).padStart(2, "0")}`, enabled: true }));
 	const view = new config.ConfigView([{ title: "Tools", items, toggle() {}, hint: "", empty: "" }], { requestRender() {}, done() {}, notify() {} });
-	const visible = () => plain(view.render(80)).match(/tool-\d\d/g);
+	const visible = (): string[] => plain(view.render(80)).match(/tool-\d\d/g) ?? [];
 	assert.equal(visible().length, 10);
 	assert.equal(visible()[0], "tool-00");
 	for (let index = 0; index < 20; index++) view.handleInput("\u001b[B");

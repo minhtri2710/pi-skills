@@ -190,18 +190,18 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 			let remaining = 24_000;
 			const blocks: string[] = [];
-			const failedSkills = new Set();
-			for (const { skill } of matches) {
+			const loadedMatches: typeof matches = [];
+			for (const entry of matches) {
 				if (remaining <= 0) break;
 				let block;
 				try {
-					block = await loadSkill(skill, remaining);
+					block = await loadSkill(entry.skill, remaining);
 				} catch {
-					failedSkills.add(skill.name);
 					continue;
 				}
 				remaining -= block.length;
 				blocks.push(block);
+				loadedMatches.push(entry);
 				if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
 			}
 			if (blocks.length === 0) {
@@ -210,7 +210,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 			return {
 				content: [{ type: "text", text: blocks.join("\n\n") }],
-				details: { matches: matches.filter(({ skill }) => !failedSkills.has(skill.name)).map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) },
+				details: { matches: loadedMatches.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) },
 			};
 		},
 	});

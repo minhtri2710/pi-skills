@@ -94,7 +94,12 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 // A parse error can quote a credential from the file, so only the file is named.
 type McpServer = { enabled?: boolean; url?: string; command?: string; args?: string[] };
 function parseMcp(file: string, text: string): { mcpServers?: Record<string, McpServer | undefined> } {
-	try { return JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
+	let parsed: unknown;
+	try { parsed = JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not valid JSON`);
+	const doc = parsed as { mcpServers?: unknown };
+	if (doc.mcpServers !== undefined && (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers))) throw new Error(`${file} is not valid JSON`);
+	return doc as { mcpServers?: Record<string, McpServer | undefined> };
 }
 
 const mcpFiles = ({ cwd, agentDir, projectTrusted }: Where) => [join(agentDir, "mcp.json"), ...(projectTrusted ? [join(cwd, CONFIG_DIR_NAME, "mcp.json")] : [])];
@@ -123,8 +128,9 @@ async function writeMcp(item: McpItem, enabled: boolean) {
 	const file = await realpath(item.file);
 	const text = await readFile(file, "utf8");
 	const document = parseMcp(item.file, text);
-	const server = document.mcpServers?.[item.name];
-	if (!server) throw new Error(`${item.name} is no longer in ${item.file}; reopen /config.`);
+	const servers = document.mcpServers;
+	const server = servers && Object.hasOwn(servers, item.name) ? servers[item.name] : undefined;
+	if (!server || typeof server !== "object" || Array.isArray(server)) throw new Error(`${item.name} is no longer in ${item.file}; reopen /config.`);
 	if (enabled) delete server.enabled; else server.enabled = false;
 	const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
 	const temporary = `${file}.${randomUUID()}.tmp`;
@@ -236,9 +242,10 @@ export default function config(pi: ExtensionAPI) {
 			// A resource toggle is read back from Pi, so a filter Pi ignores shows as such instead of a false "off".
 			const resource = async (item: ResourceItem, enabled: boolean) => {
 				await toggleResource(resources.settingsManager, item, enabled, where);
-				reload = true;
 				const fresh = await loadResources(where);
-				return fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
+				const actual = fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
+				if (actual !== item.enabled) reload = true;
+				return actual;
 			};
 			const tabs = [
 				tab(TABS[0], resources.skills, resource, "Saved to settings; Pi reloads when /config closes.", "No skills"),

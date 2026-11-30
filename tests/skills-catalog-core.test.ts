@@ -26,8 +26,8 @@ test("skill matching ranks name hits and avoids generic one-word autoloads", () 
 	assert.equal(findAutoloadSkill("please help me", skills), undefined);
 	// Two description words without a name word do not autoload.
 	assert.equal(findAutoloadSkill("failing tests again", skills), undefined);
-	assert.equal(findAutoloadSkill("bug in failing tests", skills).skill.name, "bug-diagnosis");
-	assert.equal(findAutoloadSkill("audit security vulnerabilities", skills).skill.name, "security-audit");
+	assert.equal(findAutoloadSkill("bug in failing tests", skills)?.skill.name, "bug-diagnosis");
+	assert.equal(findAutoloadSkill("audit security vulnerabilities", skills)?.skill.name, "security-audit");
 	assert.equal(findAutoloadSkill("/skills list security audit", skills), undefined);
 	assert.equal(findAutoloadSkill("/skill:security-audit", skills), undefined);
 	assert.equal(findAutoloadSkill('<skill name="security-audit">body</skill>\n\nAudit code', skills), undefined);

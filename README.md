@@ -1,6 +1,6 @@
 # Pi Config and Skills Catalog
 
-Pi extensions: `/config` toggles skills, extensions, tools and MCP servers; the skill catalog extension removes skill descriptions from the model context by default while retaining slash discovery and explicit `/skill:name` calls. It also offers an on-demand `skill_search` tool and conservative automatic loading when the prompt matches at least two non-generic terms in a skill name or description.
+Pi extensions: `/config` toggles skills, extensions, tools and MCP servers; the skill catalog extension removes skill descriptions from the model context by default while retaining slash discovery and explicit `/skill:name` calls. It also offers an on-demand `skill_search` tool and conservative automatic loading when the prompt matches at least two non-generic terms including at least one term from the skill name.
 
 ## Install
 
@@ -22,10 +22,10 @@ pi --extension /Users/beowulf/Work/pi-extension/pi-config
   - Tools: this session only, kept on resume. Other extensions can change tools too, so this is not a permission.
   - MCP: sets `enabled` in `~/.pi/agent/mcp.json` or, in a trusted project, `.pi/mcp.json`. ON means enabled, not connected.
 - Run `/skills on` or `/skills off` to show or hide the skill catalog metadata in the model context.
-- When the catalog is hidden, Pi can call `skill_search` to match installed skill names and descriptions and load `SKILL.md` content. A normal prompt matching at least two non-generic words also loads the top matching skill as a hidden session message.
+- When the catalog is hidden, Pi can call `skill_search` to match installed skill names and descriptions and load `SKILL.md` content. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
 
 Skills with `disable-model-invocation: true` are excluded from model-facing skill lists, but remain available for explicit `/skill:name` calls.
 
-Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms and does not run for slash-command input. Each `skill_search` result is limited to 24,000 characters.
+Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input. Combined `skill_search` output is limited to 24,000 characters across returned skills.
 
 Run tests with `npm test` from this directory.
