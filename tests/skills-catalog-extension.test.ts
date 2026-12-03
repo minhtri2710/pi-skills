@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import skillsCatalog from "../extensions/skills-catalog.ts";
 
@@ -119,21 +121,25 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		assert.match(result.content[0].text, /# Security audit/);
 		assert.equal(result.details.matches[0].name, "security-audit");
 		// details.matches lists only skills actually loaded within the 24,000-char budget.
-		const bigPath = join(directory, "big.md");
-		await writeFile(bigPath, "x".repeat(30_000), "utf8");
+		const alphaPath = join(directory, "alpha.md"), betaPath = join(directory, "beta.md");
+		await Promise.all([writeFile(alphaPath, "a".repeat(13_000), "utf8"), writeFile(betaPath, "b".repeat(13_000), "utf8")]);
 		await handlers.get("before_agent_start")![0]({
 			messageType: "user",
 			prompt: "ordinary",
 			systemPromptOptions: {
 				skills: [
-					{ name: "alpha-audit", description: "Audit security", filePath: bigPath },
-					{ name: "beta-audit", description: "Audit security", filePath },
+					{ name: "alpha-audit", description: "Audit security", filePath: alphaPath },
+					{ name: "beta-audit", description: "Audit security", filePath: betaPath },
 				],
 				sections: {},
 			},
 		}, ctx);
 		const budgeted = await registrations.tools.get("skill_search").execute("call", { query: "audit security" });
-		assert.deepEqual(budgeted.details.matches.map((m: any) => m.name), ["alpha-audit"]);
+		const budgetText = budgeted.content[0].text;
+		assert.deepEqual(budgeted.details.matches.map((m: any) => m.name), ["alpha-audit", "beta-audit"]);
+		assert.ok(budgetText.length <= 24_000);
+		assert.match(budgetText, /<\/skill>\n\n<skill name="beta-audit"/);
+		assert.match(budgetText, /\[Skill content truncated\.\]/);
 
 		const manualOnly = { name: "manual-only", description: "Manual only security instruction", filePath, disableModelInvocation: true };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: { skills: [manualOnly], sections: {} } }, ctx);
@@ -215,4 +221,117 @@ test("skill commands found after session_start are offered, whatever the case of
 	const found = await autocomplete.getSuggestions(["/deploy"], 0, "/deploy".length, { signal });
 	assert.equal(found.items[0].value, "skill:Deploy-Prod");
 	assert.equal(found.prefix, "/deploy");
+});
+
+test("a mid-message skill token reaches a local Pi provider as fixture skill content", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-agent-test-"));
+	const priorHome = process.env.HOME;
+	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+	try {
+		const agentDir = join(directory, "agent"), skillDir = join(directory, "skills/security-audit"), filePath = join(directory, "skills/security-audit/SKILL.md");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(skillDir, { recursive: true });
+		process.env.HOME = agentDir;
+		await writeFile(filePath, "---\nname: security-audit\ndescription: Audit code\n---\nUNIQUE_SKILL_PAYLOAD_7f4c");
+		const settings = SettingsManager.create(directory, agentDir);
+		const skill = { name: "security-audit", description: "Audit code", filePath, baseDir: skillDir, sourceInfo: { source: "test", scope: "temporary" as const, origin: "top-level" as const, path: filePath, baseDir: skillDir }, disableModelInvocation: false };
+		const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, extensionFactories: [skillsCatalog], skillsOverride: () => ({ skills: [skill], diagnostics: [] }) });
+		await resourceLoader.reload();
+		assert.deepEqual(resourceLoader.getSkills().skills.map(({ name }) => name), ["security-audit"]);
+		const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+		const faux = fauxProvider();
+		modelRuntime.registerNativeProvider(faux.provider);
+		const seen: boolean[] = [];
+		faux.setResponses([(context) => {
+			const userTexts = context.messages.filter((message) => message.role === "user").map((message) => Array.isArray(message.content) ? message.content.map((block) => block.type === "text" ? block.text : "").join("\n") : "");
+			seen.push(userTexts.some((text) => {
+				const prefix = text.indexOf("please use "), payload = text.indexOf("UNIQUE_SKILL_PAYLOAD_7f4c"), suffix = text.indexOf(" to check this");
+				return prefix >= 0 && payload > prefix && suffix > payload && !text.includes("/skill:security-audit");
+			}));
+			return fauxAssistantMessage("ack");
+		}]);
+		session = (await createAgentSession({ cwd: directory, agentDir, modelRuntime, model: faux.getModel(), thinkingLevel: "off", resourceLoader, sessionManager: SessionManager.inMemory(directory), settingsManager: settings, noTools: "all" })).session;
+		await session.prompt("please use /skill:security-audit to check this", { expandPromptTemplates: false });
+		assert.equal(seen.length, 1);
+		assert.equal(seen[0], true);
+		faux.setResponses([(context) => {
+			const lastUser = context.messages.filter((message) => message.role === "user").at(-1);
+			const text = lastUser && Array.isArray(lastUser.content) ? lastUser.content.map((block) => block.type === "text" ? block.text : "").join("\n") : "";
+			const payload = text.indexOf("UNIQUE_SKILL_PAYLOAD_7f4c"), request = text.indexOf("please follow the instructions");
+			seen.push(payload >= 0 && request > payload);
+			return fauxAssistantMessage("ack");
+		}]);
+		await session.prompt("/skill:security-audit please follow the instructions", { expandPromptTemplates: true });
+		assert.equal(seen.length, 2);
+		assert.equal(seen[1], true);
+	} finally {
+		session?.dispose();
+		if (priorHome === undefined) delete process.env.HOME;
+		else process.env.HOME = priorHome;
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a /skill:name in the middle of a message inserts skill content at the token", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-ext-test-"));
+	try {
+		const filePath = join(directory, "SKILL.md");
+		await writeFile(filePath, "---\nname: security-audit\ndescription: d\n---\nAudit steps", "utf8");
+		const { pi, handlers, commands } = createFakePi();
+		commands[0].sourceInfo.path = filePath;
+		skillsCatalog(pi);
+		const [input] = handlers.get("input")!;
+		const result = await input({ type: "input", text: "check this with /skill:security-audit please", source: "interactive" }, {});
+		assert.equal(result.action, "transform");
+		assert.match(result.text, /^check this with <skill name="security-audit" location="[^"]+">\nReferences are relative to [^\n]+\n\nAudit steps\n<\/skill> please$/s);
+		assert.deepEqual(await input({ type: "input", text: "/skill:security-audit please", source: "interactive" }, {}), { action: "continue" });
+		assert.deepEqual(await input({ type: "input", text: "no skill here", source: "interactive" }, {}), { action: "continue" });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("skill completion preserves closing punctuation after a mid-token replacement", async () => {
+	const { pi, handlers } = createFakePi();
+	skillsCatalog(pi);
+	const providers: any[] = [];
+	const ctx: any = { sessionManager: { getBranch: () => [] }, ui: { addAutocompleteProvider: (factory: any) => providers.push(factory), getEditorComponent: () => undefined, setEditorComponent() {} } };
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	const autocomplete = providers[0]({ getSuggestions: async () => null, applyCompletion: () => ({}) });
+	const line = "review (/sec) now", cursor = line.indexOf(")");
+	const applied = autocomplete.applyCompletion([line], 0, cursor, { value: "skill:security-audit", label: "" }, "/sec");
+	assert.equal(applied.lines[0], "review (/skill:security-audit) now");
+	assert.equal(applied.cursorCol, "review (/skill:security-audit".length);
+});
+
+test("the autocomplete editor hook leaves an editor without Pi's autocomplete methods alone, and opens the menu at a slash that starts a later line", async () => {
+	const { pi, handlers } = createFakePi();
+	skillsCatalog(pi);
+	let factory: any;
+	let plainText = "";
+	const plainEditor = { handleInput(data: string) { plainText += data; }, getText: () => plainText };
+	const ui: any = { addAutocompleteProvider() {}, getEditorComponent: () => () => plainEditor, setEditorComponent: (next: any) => { factory = next; } };
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [] }, ui });
+	const editor = factory({}, {}, {});
+	assert.equal(editor, plainEditor);
+	editor.handleInput("/");
+	assert.equal(plainEditor.getText(), "/");
+});
+
+test("the autocomplete editor hook opens the menu for a slash at the start of a later line, not of the first", async () => {
+	for (const [line, expected] of [[1, 1], [0, 0]] as const) {
+		const { pi, handlers } = createFakePi();
+		skillsCatalog(pi);
+		let factory: any, text = "", triggered = 0;
+		const editor: any = {
+			handleInput(data: string) { text += data; },
+			getText: () => text, getCursor: () => ({ line, col: text.length - (line === 1 ? "first".length : 0) }), getLines: () => line ? ["first", text.slice("first".length)] : [text], isShowingAutocomplete: () => false, tryTriggerAutocomplete: () => { triggered++; },
+		};
+		const ui: any = { addAutocompleteProvider() {}, getEditorComponent: () => () => editor, setEditorComponent: (next: any) => { factory = next; } };
+		await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [] }, ui });
+		const wrapped = factory({}, {}, {});
+		if (line === 1) text = "first";
+		wrapped.handleInput("/");
+		assert.equal(triggered, expected, "line " + line);
+	}
 });

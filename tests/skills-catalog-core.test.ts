@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
 
 const skills = [
 	{ name: "frontend-design", description: "Design polished responsive frontend interfaces" },
@@ -47,13 +47,14 @@ test("catalog hint stays inside the skill section", () => {
 });
 
 test("loading a skill resolves its directory and bounds output", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "pi-skills-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-[x]-"));
 	try {
 		const filePath = join(directory, "SKILL.md");
 		await writeFile(filePath, "---\nname: test\ndescription: test\n---\n0123456789", "utf8");
 		const loaded = await loadSkill({ name: "test", filePath }, 5);
-		assert.match(loaded, new RegExp(`location="${filePath}"`));
-		assert.match(loaded, new RegExp(`References are relative to ${directory.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}`));
+		const literal = (value: string) => new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+		assert.match(loaded, literal(`location="${filePath}"`));
+		assert.match(loaded, literal(`References are relative to ${directory}.`));
 		assert.match(loaded, /01234\n\[Skill content truncated\.\]/);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
@@ -68,4 +69,42 @@ test("autoloaded skills are tracked from custom message entries on the branch", 
 		{ type: "custom_message", customType: "skill-autoload", details: { skill: "security-audit" } },
 	]), ["security-audit", "bug-diagnosis"]);
 	assert.deepEqual(getAutoloadedSkills([]), []);
+});
+
+test("an empty frontmatter keeps the body, even one that holds a horizontal rule", () => {
+	assert.equal(stripFrontmatter("---\n---\nBody\n\n---\n\nMore"), "Body\n\n---\n\nMore");
+	assert.equal(stripFrontmatter("---\r\n---\r\nBody"), "Body");
+	assert.equal(stripFrontmatter("---\nname: x\n---\nBody\n---\nrule"), "Body\n---\nrule");
+});
+
+test("a skill name and path are escaped in the block's attributes", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-test-"));
+	try {
+		const filePath = join(directory, "a\"b<c.md");
+		await writeFile(filePath, "body", "utf8");
+		const loaded = await loadSkill({ name: 'x" evil="1', filePath });
+		assert.match(loaded, /^<skill name="x&quot; evil=&quot;1" location="[^"]*a&quot;b&lt;c\.md">/);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a /skill:name in the middle of a message inserts that skill once; a leading one is left to Pi", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-test-"));
+	try {
+		const filePath = join(directory, "SKILL.md");
+		await writeFile(filePath, "---\nname: audit\n---\nAudit steps", "utf8");
+		const skills = new Map([["audit", { name: "audit", filePath }]]);
+		const expanded = await expandSkillTokens("please run /skill:audit and then (/skill:audit) again", skills);
+		assert.ok(expanded?.startsWith("please run <skill name=\"audit\""));
+		assert.equal(expanded?.split("Audit steps").length, 3);
+		assert.equal(await expandSkillTokens("/skill:audit now", skills), undefined);
+		assert.equal(await expandSkillTokens("a /skill:missing b", skills), undefined);
+		assert.equal(await expandSkillTokens("a/skill:audit b", skills), undefined);
+		assert.equal(await expandSkillTokens("plain text", skills), undefined);
+		assert.equal(isExplicitSkillInvocation("do this /skill:audit"), true);
+		assert.equal(findAutoloadSkill("security audit /skill:security-audit", [{ name: "security-audit", description: "Audit security" }]), undefined);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 });

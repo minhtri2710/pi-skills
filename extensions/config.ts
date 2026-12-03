@@ -2,7 +2,7 @@ import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, get
 import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 
 const TABS = ["Skills", "Extensions", "Tools", "MCP"];
 type Where = { cwd: string; agentDir: string; projectTrusted: boolean };
@@ -29,6 +29,9 @@ async function skillLabel(path: string) {
 /** Skills and extensions as Pi resolves them from its settings; temporary ones (`-e`, `--skill`) cannot be saved. */
 export async function loadResources({ cwd, agentDir, projectTrusted }: Where) {
 	const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+	// A settings file that does not parse is a failed open, as it is for a toggle.
+	const unreadable = settingsManager.drainErrors();
+	if (unreadable.length) throw new Error(unreadable.map(({ error }) => error.message).join("; "));
 	const resolved = await new DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve(async () => "skip");
 	const saved = (resource: ResolvedResource) => resource.metadata.scope !== "temporary";
 	const skills = await Promise.all(resolved.skills.filter(saved).map(async (resource): Promise<ResourceItem> => ({ type: "skills", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, ...await skillLabel(resource.path) })));
@@ -71,10 +74,19 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 	failed();
 	const settings = project ? settingsManager.getProjectSettings() : settingsManager.getGlobalSettings();
 	// Only filters are replaced: a plain entry is what loads the resource (top-level) or an include (package filter).
-	const mark = (list: string[], pattern: string) => [...list.filter((entry) => !/^[!+-]/.test(entry) || strip(entry) !== pattern), `${enabled ? "+" : "-"}${pattern}`];
+	// A filter that names the same file another way (./a, a/, an absolute path) is replaced too, or it would override the new one.
+	const same = (entry: string, pattern: string) => {
+		const value = strip(entry).replace(/\/+$/, "");
+		const candidates = [pattern];
+		if (basename(pattern) === "SKILL.md") candidates.push(dirname(pattern));
+		return candidates.some((candidate) => normalize(value) === normalize(candidate) || resolve(base, value) === resolve(base, candidate));
+	};
+	// An empty package filter turns the whole package off; "+path" alone would turn all of it on, so the other files are excluded first.
+	const mark = (list: string[], pattern: string, emptyMeansOff: boolean) => [...(emptyMeansOff && list.length === 0 ? ["!**"] : []), ...list.filter((entry) => !/^[!+-]/.test(entry) || !same(entry, pattern)), `${enabled ? "+" : "-"}${pattern}`];
+	const base = item.metadata.baseDir ?? (item.metadata.origin === "top-level" ? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir) : dirname(item.path));
 	if (item.metadata.origin === "top-level") {
-		const pattern = relative(item.metadata.baseDir ?? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir), item.path);
-		const next = mark(settings[item.type] ?? [], pattern);
+		const pattern = relative(base, item.path);
+		const next = mark(settings[item.type] ?? [], pattern, false);
 		if (item.type === "skills") project ? settingsManager.setProjectSkillPaths(next) : settingsManager.setSkillPaths(next);
 		else project ? settingsManager.setProjectExtensionPaths(next) : settingsManager.setExtensionPaths(next);
 	} else {
@@ -83,7 +95,8 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 		if (index < 0) throw new Error(`${item.metadata.source} is no longer in the settings; reopen /config.`);
 		const current = packages[index];
 		const entry: Exclude<PackageSource, string> = typeof current === "string" ? { source: current } : { ...current };
-		entry[item.type] = mark(entry[item.type] ?? [], relative(item.metadata.baseDir ?? dirname(item.path), item.path));
+		const filters = typeof current === "string" ? undefined : current[item.type];
+		entry[item.type] = mark(filters ?? [], relative(base, item.path), filters !== undefined);
 		packages[index] = entry;
 		project ? settingsManager.setProjectPackages(packages) : settingsManager.setPackages(packages);
 	}
@@ -95,7 +108,7 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 type McpServer = { enabled?: boolean; url?: string; command?: string; args?: unknown; type?: string };
 function parseMcp(file: string, text: string): { mcpServers?: Record<string, McpServer | undefined> } {
 	let parsed: unknown;
-	try { parsed = JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
+	try { parsed = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { throw new Error(`${file} is not valid JSON`); }
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not valid JSON`);
 	const doc = parsed as { mcpServers?: unknown };
 	if (doc.mcpServers !== undefined && (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers))) throw new Error(`${file} is not valid JSON`);
@@ -107,12 +120,17 @@ const mcpFiles = ({ cwd, agentDir, projectTrusted }: Where) => [join(agentDir, "
 /** MCP servers in the user's and, in a trusted project, the project's `mcp.json`; ON means enabled, not connected. */
 export async function loadMcp(where: Where) {
 	const items: McpItem[] = [];
-	for (const file of mcpFiles(where)) {
+	const inherited = new Map<string, boolean>();
+	for (const [fileIndex, file] of mcpFiles(where).entries()) {
 		let text: string;
 		try { text = await readFile(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
 		const servers = parseMcp(file, text).mcpServers ?? {};
 		for (const [name, server] of Object.entries(servers)) {
-			items.push({ type: "mcp", file, name, label: name, enabled: server?.enabled !== false, description: `${server?.url ?? [server?.command, ...(Array.isArray(server?.args) ? server.args : [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
+			// Only an object is a server; Pi's loader skips the rest.
+			if (!server || typeof server !== "object" || Array.isArray(server)) continue;
+			const enabled = fileIndex === 0 ? server.enabled !== false : server.enabled ?? inherited.get(name) ?? true;
+			if (fileIndex === 0) inherited.set(name, enabled);
+			items.push({ type: "mcp", file, name, label: name, enabled, description: `${server.url ?? [server.command, ...(Array.isArray(server.args) ? server.args : [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
 		}
 	}
 	return items;
@@ -154,7 +172,7 @@ export function loadTools(pi: ExtensionAPI) {
 
 export function toggleTool(pi: ExtensionAPI, item: ToolItem, enabled: boolean) {
 	const active = pi.getActiveTools();
-	pi.setActiveTools(enabled ? [...active, item.name] : active.filter((name) => name !== item.name));
+	pi.setActiveTools(enabled ? [...new Set([...active, item.name])] : active.filter((name) => name !== item.name));
 	if (pi.getActiveTools().includes(item.name) !== enabled) throw new Error(`Pi did not ${enabled ? "activate" : "deactivate"} ${item.name}.`);
 }
 
@@ -201,11 +219,12 @@ export class ConfigView {
 			const actual = typeof result === "boolean" ? result : enabled;
 			item.enabled = actual;
 			if (actual !== enabled) this.notify(`${item.label}: Pi does not apply a filter here; it stays ${actual ? "on" : "off"}.`, "warning");
-		}, (error) => {
-			if (current()) this.notify(`${item.label}: ${error.message}`, "error");
+		}, (error: unknown) => {
+			if (current()) this.notify(`${item.label}: ${error instanceof Error ? error.message : String(error)}`, "error");
 		}).finally(() => {
 			this.saving.delete(save);
-			if (this.tabs[this.index] === tab) this.list.updateValue(id, item.enabled ? "on" : "off");
+			// An older toggle that finishes late leaves the row to the newer one.
+			if (current() && this.tabs[this.index] === tab) this.list.updateValue(id, item.enabled ? "on" : "off");
 			this.requestRender();
 		});
 		this.saving.add(save);

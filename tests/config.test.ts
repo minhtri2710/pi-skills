@@ -14,7 +14,6 @@ async function fixture() {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-config-agent-"));
 	// Pi also reads skills under ~/.agents: the fixture's home has none.
 	const home = await mkdtemp(join(tmpdir(), "pi-config-home-")), realHome = process.env.HOME;
-	process.env.HOME = home;
 	const cwd = await mkdtemp(join(tmpdir(), "pi-config-cwd-"));
 	await mkdir(join(agentDir, "skills/notes"), { recursive: true });
 	await writeFile(join(agentDir, "skills/notes/SKILL.md"), "---\nname: notes\ndescription: Take notes\n---\nbody");
@@ -27,8 +26,22 @@ async function fixture() {
 	await writeFile(join(pkg, "extensions/a.js"), "export default function () {}");
 	await writeFile(join(pkg, "skills/review/SKILL.md"), "---\nname: review\ndescription: Review code\n---\nbody");
 	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: ["./pkg"], theme: "dark" }, null, 2));
-	return { agentDir, cwd, where: { cwd, agentDir, projectTrusted: false }, cleanup: () => { process.env.HOME = realHome; return Promise.all([agentDir, cwd, home].map((dir) => rm(dir, { recursive: true, force: true }))); } };
+	process.env.HOME = home;
+	return { agentDir, cwd, where: { cwd, agentDir, projectTrusted: false }, cleanup: async () => { if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome; await Promise.all([agentDir, cwd, home].map((dir) => rm(dir, { recursive: true, force: true }))); } };
 }
+
+test("config fixtures restore an originally absent HOME", async () => {
+	const originalHome = process.env.HOME;
+	try {
+		delete process.env.HOME;
+		const { cleanup } = await fixture();
+		await cleanup();
+		assert.equal(process.env.HOME, undefined);
+	} finally {
+		if (originalHome === undefined) delete process.env.HOME;
+		else process.env.HOME = originalHome;
+	}
+});
 
 test("skills and extensions toggle through the settings that declare them, and Pi reads them back as changed", async () => {
 	const { agentDir, where, cleanup } = await fixture();
@@ -82,6 +95,75 @@ test("a toggle rereads the settings, keeps plain entries and reports an unreadab
 	}
 });
 
+test("enabling one skill from an explicitly empty package filter keeps its sibling disabled", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		const packageJson = join(agentDir, "pkg/package.json");
+		await writeFile(packageJson, JSON.stringify({ name: "pkg", pi: { skills: ["./skills"] } }));
+		await mkdir(join(agentDir, "pkg/skills/other"), { recursive: true });
+		await writeFile(join(agentDir, "pkg/skills/other/SKILL.md"), "---\nname: other\ndescription: Other\n---\nbody");
+		const settingsFile = join(agentDir, "settings.json");
+		await writeFile(settingsFile, JSON.stringify({ packages: [{ source: "./pkg", skills: [] }] }));
+		const { settingsManager, skills } = await config.loadResources(where);
+		const review = skills.find((item) => item.label === "review")!;
+		assert.equal(review.enabled, false);
+		await config.toggleResource(settingsManager, review, true, where);
+		const fresh = await config.loadResources(where);
+		assert.equal(fresh.skills.find((item) => item.label === "review")?.enabled, true);
+		assert.equal(fresh.skills.find((item) => item.label === "other")?.enabled, false);
+		assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).packages[0].skills, ["!**", "+skills/review/SKILL.md"]);
+	} finally { await cleanup(); }
+});
+
+test("toggling a project skill writes only to trusted project settings", async () => {
+	const { agentDir, cwd, where, cleanup } = await fixture();
+	try {
+		const projectDir = join(cwd, ".pi");
+		await mkdir(join(projectDir, "skills/project-review"), { recursive: true });
+		await writeFile(join(projectDir, "skills/project-review/SKILL.md"), "---\nname: project-review\ndescription: Review code\n---\nbody");
+		const projectSettings = join(projectDir, "settings.json"), userSettings = join(agentDir, "settings.json");
+		await writeFile(projectSettings, JSON.stringify({ skills: ["skills/project-review/SKILL.md"] }));
+		const trusted = { ...where, projectTrusted: true };
+		const { settingsManager, skills } = await config.loadResources(trusted);
+		const projectSkill = skills.find((item) => item.label === "project-review")!;
+		assert.equal(projectSkill.metadata.scope, "project");
+		await config.toggleResource(settingsManager, projectSkill, false, trusted);
+		assert.deepEqual(JSON.parse(await readFile(projectSettings, "utf8")).skills, ["skills/project-review/SKILL.md", "-skills/project-review/SKILL.md"]);
+		assert.equal((await config.loadResources(trusted)).skills.find((item) => item.label === "project-review")?.enabled, false);
+		assert.deepEqual(JSON.parse(await readFile(userSettings, "utf8")), { packages: ["./pkg"], theme: "dark" });
+	} finally { await cleanup(); }
+});
+
+test("toggling a package skill removes an equivalent directory exclude", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		const settingsFile = join(agentDir, "settings.json");
+		await writeFile(settingsFile, JSON.stringify({ packages: [{ source: "./pkg", skills: ["!**", "-./skills/review/"] }] }));
+		const { settingsManager, skills } = await config.loadResources(where);
+		const review = skills.find((item) => item.label === "review")!;
+		assert.equal(review.enabled, false);
+		await config.toggleResource(settingsManager, review, true, where);
+		assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).packages[0].skills, ["!**", "+skills/review/SKILL.md"]);
+		assert.equal((await config.loadResources(where)).skills.find((item) => item.label === "review")?.enabled, true);
+	} finally { await cleanup(); }
+});
+
+test("opening config reports an invalid settings file", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		await writeFile(join(agentDir, "settings.json"), "{broken");
+		await assert.rejects(config.loadResources(where), /JSON|settings/i);
+	} finally { await cleanup(); }
+});
+
+test("a BOM-prefixed mcp.json is read like Pi configuration JSON", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		await writeFile(join(agentDir, "mcp.json"), `\uFEFF${JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp" } } })}`);
+		assert.deepEqual((await config.loadMcp(where)).map((item) => item.name), ["docs"]);
+	} finally { await cleanup(); }
+});
+
 test("an MCP server toggles its enabled flag in place, keeping the rest of mcp.json and its permissions", async () => {
 	const { agentDir, where, cleanup } = await fixture();
 	try {
@@ -128,6 +210,9 @@ test("tools toggle for the session, and hidden tools are not listed", () => {
 	const tools = config.loadTools(pi);
 	assert.deepEqual(tools.map((tool) => [tool.name, tool.enabled]), [["bash", true], ["read", true], ["web", false]]);
 	assert.equal(tools.find((tool) => tool.name === "read")?.description, "Read files");
+	active = ["read", "read"];
+	config.toggleTool(pi, tools.find((tool) => tool.name === "read")!, true);
+	assert.deepEqual(active, ["read"]);
 	config.toggleTool(pi, tools.find((tool) => tool.name === "web")!, true);
 	config.toggleTool(pi, tools.find((tool) => tool.name === "bash")!, false);
 	assert.deepEqual(active, ["read", "web"]);
@@ -208,13 +293,13 @@ test("a long tab shows ten rows like /settings and scrolls with the selection", 
 	assert.ok(!visible().includes("tool-00"));
 });
 
-test("a project override without its own definition turns a global server back on, and a malformed args entry does not break the list", async () => {
+test("a project override inherits a disabled global MCP server, and a malformed args entry does not break the list", async () => {
 	const { cwd, agentDir, where, cleanup } = await fixture();
 	try {
 		const trusted = { ...where, projectTrusted: true };
 		await mkdir(join(cwd, ".pi"), { recursive: true });
-		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp", enabled: false }, bad: { command: "uvx", args: "not-a-list" } } }));
-		await writeFile(join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { docs: { enabled: false } } }));
+		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp", enabled: false }, bad: { command: "uvx", args: "not-a-list" }, invalid: 42 } }));
+		await writeFile(join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { docs: {} } }));
 		const servers = await config.loadMcp(trusted);
 		assert.deepEqual(servers.map((item) => [item.name, item.enabled]), [["docs", false], ["bad", true], ["docs", false]]);
 		await config.toggleMcp(servers[2], true);
@@ -224,11 +309,23 @@ test("a project override without its own definition turns a global server back o
 	}
 });
 
+test("a rejected toggle with a non-Error value is reported safely", async () => {
+	const item = { label: "x", enabled: true };
+	const notes: string[] = [];
+	const tab = { title: "T", items: [item], hint: "", empty: "", toggle: () => Promise.reject("disk failure") };
+	const view = new config.ConfigView([tab], { requestRender() {}, done() {}, notify: (message) => notes.push(message) });
+	view.change(tab, "0", "off");
+	await Promise.all(view.saving);
+	assert.deepEqual(notes, ["x: disk failure"]);
+});
+
 test("a toggle that finishes after a newer one on the same item does not overwrite it", async () => {
 	const item = { label: "x", enabled: true };
 	const releases: (() => void)[] = [], notes: string[] = [];
 	const tab = { title: "T", items: [item], hint: "", empty: "", toggle: (_item: unknown, enabled: boolean) => new Promise<boolean>((resolve) => releases.push(() => resolve(enabled))) };
 	const view = new config.ConfigView([tab], { requestRender() {}, done() {}, notify: (message) => notes.push(message) });
+	let updates = 0;
+	view.list.updateValue = (() => { updates++; }) as any;
 	view.change(tab, "0", "off");
 	view.change(tab, "0", "on");
 	await new Promise((resolve) => setImmediate(resolve));
@@ -238,5 +335,6 @@ test("a toggle that finishes after a newer one on the same item does not overwri
 	releases[0]();
 	while (view.saving.size) await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(item.enabled, true);
+	assert.equal(updates, 1);
 	assert.deepEqual(notes, []);
 });

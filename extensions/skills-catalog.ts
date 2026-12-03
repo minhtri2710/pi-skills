@@ -1,13 +1,16 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { addSkillCatalogHint, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills } from "./skills-catalog-core.ts";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills, skillOverhead } from "./skills-catalog-core.ts";
 
 const STATE_ENTRY = "skills-catalog-state";
 const MAX_RESULTS = 8;
+const SEPARATOR = "\n\n";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
+
+const isAutocompleteEditor = (editor: EditorComponent): editor is AutocompleteEditor => ["getCursor", "getLines", "isShowingAutocomplete", "tryTriggerAutocomplete"].every((method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
 
 function isFuzzyMatch(query: string, value: string) {
 	let index = 0;
@@ -33,7 +36,9 @@ function installSkillsAutocompleteEditor(ui: ExtensionUIContext) {
 		const base: EditorComponent = existingFactory
 			? existingFactory(tui, theme, keybindings)
 			: new CustomEditor(tui, theme, keybindings);
-		const editor = base as AutocompleteEditor;
+		// An editor from another extension may lack Pi's autocomplete methods: it stays as it is.
+		if (!isAutocompleteEditor(base)) return base;
+		const editor = base;
 		const handleInput = editor.handleInput.bind(editor);
 		editor.handleInput = function (this: AutocompleteEditor, data: string) {
 			const previousText = this.getText();
@@ -43,7 +48,8 @@ function installSkillsAutocompleteEditor(ui: ExtensionUIContext) {
 			const { line, col } = this.getCursor();
 			const beforeCursor = (this.getLines()[line] ?? "").slice(0, col);
 			const command = findSlashToken(beforeCursor);
-			if (!command || !beforeCursor.slice(0, command.index).trim()) return;
+			// Pi opens its own slash menu only at the start of the first line; anywhere else the skill menu is ours.
+			if (!command || (line === 0 && !beforeCursor.slice(0, command.index).trim())) return;
 			if (!this.isShowingAutocomplete()) this.tryTriggerAutocomplete();
 		};
 		return editor;
@@ -121,11 +127,9 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 				const matched = skillSlashCommands()
 					.filter((name) => isFuzzyMatch(query, name.toLowerCase()))
 					.sort((left, right) => Number(!left.toLowerCase().startsWith(query)) - Number(!right.toLowerCase().startsWith(query)) || left.localeCompare(right));
-				const atMessageStart = beforeCursor.slice(0, command.index).trim() === "";
 				const existing = await current.getSuggestions(lines, cursorLine, cursorCol, options);
 				if (matched.length === 0) return existing;
 				const completions = matched.map((name) => ({ value: `skill:${name}`, label: `skill:${name}` }));
-				if (!atMessageStart) return { items: completions, prefix };
 				const values = new Set(existing?.items.map((item) => item.value) ?? []);
 				return { items: [...(existing?.items ?? []), ...completions.filter((item) => !values.has(item.value))], prefix };
 			},
@@ -138,7 +142,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 				const start = command.index;
 				const afterCursor = line.slice(cursorCol);
-				const tokenSuffix = afterCursor.match(/^\S*/u)?.[0] ?? "";
+				const tokenSuffix = afterCursor.match(/^[\p{L}\p{N}_:-]*/u)?.[0] ?? "";
 				const afterToken = afterCursor.slice(tokenSuffix.length);
 				const completed = `/${item.value}`;
 				const separator = afterToken.length === 0 ? " " : "";
@@ -150,6 +154,16 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		}));
 		installSkillsAutocompleteEditor(ctx.ui);
 		autocompleteEditorInstalled = true;
+	});
+
+	// Pi expands `/skill:name` at the start of a message only; a skill named anywhere else is added here, before Pi reads the text.
+	pi.on("input", async (event) => {
+		const skills = new Map(pi.getCommands().filter((command) => command.source === "skill").map((command) => {
+			const name = command.name.slice("skill:".length);
+			return [name, { name, filePath: command.sourceInfo.path }] as const;
+		}));
+		const text = await expandSkillTokens(event.text, skills);
+		return text === undefined ? { action: "continue" as const } : { action: "transform" as const, text };
 	});
 
 	pi.on("session_tree", (_event, ctx) => restoreState(ctx));
@@ -191,13 +205,15 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 			const loadedMatches: typeof matches = [];
 			for (const entry of matches) {
 				if (remaining <= 0) break;
+				const room = remaining - skillOverhead(entry.skill);
+				if (room <= 0) break;
 				let block;
 				try {
-					block = await loadSkill(entry.skill, remaining);
+					block = await loadSkill(entry.skill, room);
 				} catch {
 					continue;
 				}
-				remaining -= block.length;
+				remaining -= block.length + SEPARATOR.length;
 				blocks.push(block);
 				loadedMatches.push(entry);
 				if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
@@ -207,7 +223,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 			}
 
 			return {
-				content: [{ type: "text", text: blocks.join("\n\n") }],
+				content: [{ type: "text", text: blocks.join(SEPARATOR) }],
 				details: { matches: loadedMatches.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) },
 			};
 		},

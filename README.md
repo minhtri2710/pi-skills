@@ -5,13 +5,13 @@ Pi extensions: `/config` toggles skills, extensions, tools and MCP servers; the 
 ## Install
 
 ```sh
-pi install /Users/beowulf/Work/pi-extension/pi-config
+pi install /path/to/pi-config
 ```
 
 Restart Pi after installing, or load for one run:
 
 ```sh
-pi --extension /Users/beowulf/Work/pi-extension/pi-config
+pi --extension /path/to/pi-config
 ```
 
 ## Use

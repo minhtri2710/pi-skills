@@ -7,6 +7,9 @@ const STOP_WORDS = new Set([
 	"các", "có", "cho", "giúp", "khi", "là", "một", "này", "tôi", "trong", "và", "với",
 ]);
 
+/** A `/skill:name` token: at the start of the text, or after whitespace or an opening bracket. */
+const SKILL_TOKEN = /(?<![^\s([{<])\/skill:([\p{L}\p{N}_-]+)/gu;
+
 /** The fields of a session entry read here; a custom entry's payload is whatever its writer stored. */
 type Entry = { type: string; customType?: string; data?: unknown; details?: unknown };
 type SkillInfo = { name: string; description: string };
@@ -47,9 +50,9 @@ export function matchSkills<T extends SkillInfo>(query: string, skills: readonly
 		.sort((left, right) => right.score - left.score || left.skill.name.localeCompare(right.skill.name));
 }
 
+/** A `/skill:name` anywhere in the prompt (see expandSkillTokens), or a skill block Pi or this extension already inserted. */
 export function isExplicitSkillInvocation(prompt: string) {
-	const input = prompt.trimStart();
-	return input.startsWith("/skill:") || input.startsWith('<skill name="');
+	return prompt.matchAll(SKILL_TOKEN).next().done === false || prompt.includes('<skill name="');
 }
 
 export function findAutoloadSkill<T extends SkillInfo>(prompt: string, skills: readonly T[]) {
@@ -59,7 +62,13 @@ export function findAutoloadSkill<T extends SkillInfo>(prompt: string, skills: r
 }
 
 export function stripFrontmatter(content: string) {
-	return content.replace(/^\uFEFF?---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "").trim();
+	const input = content.replace(/^\uFEFF/, "");
+	const lines = input.split(/(\r?\n)/u);
+	if (lines[0] !== "---") return input.trim();
+	for (let index = 2; index < lines.length; index += 2) {
+		if (lines[index] === "---") return lines.slice(index + 2).join("").trim();
+	}
+	return input.trim();
 }
 
 export function addSkillCatalogHint(value: string) {
@@ -67,8 +76,31 @@ export function addSkillCatalogHint(value: string) {
 	return value.includes("<available_skills>") ? value.replace("</available_skills>", `${hint}\n</available_skills>`) : value;
 }
 
-export async function loadSkill(skill: { name: string; filePath: string }, maxChars = 24_000) {
+type SkillRef = { name: string; filePath: string };
+const TRUNCATED = "\n[Skill content truncated.]";
+const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const skillBlock = (skill: SkillRef, body: string) => `<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${dirname(skill.filePath)}.\n\n${body}\n</skill>`;
+
+/** What a skill block adds around its body, truncation note included: a caller's budget for the whole block less this is the body's room. */
+export const skillOverhead = (skill: SkillRef) => skillBlock(skill, TRUNCATED).length;
+
+export async function loadSkill(skill: SkillRef, maxChars = 24_000) {
 	const body = stripFrontmatter(await readFile(skill.filePath, "utf8"));
-	const truncated = body.length > maxChars;
-	return `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${dirname(skill.filePath)}.\n\n${body.slice(0, maxChars)}${truncated ? "\n[Skill content truncated.]" : ""}\n</skill>`;
+	return skillBlock(skill, body.length > maxChars ? body.slice(0, maxChars) + TRUNCATED : body);
+}
+
+/**
+ * Pi expands `/skill:name` only at the start of a message. For each token after the first message character that names a known skill, this inserts
+ * that skill's block at the token. undefined: nothing to add.
+ */
+export async function expandSkillTokens(text: string, skills: ReadonlyMap<string, SkillRef>) {
+	const names = new Set([...text.matchAll(SKILL_TOKEN)].filter((match) => (match.index ?? 0) > 0).map((match) => match[1]));
+	const blocks = new Map<string, string>();
+	await Promise.all([...names].map(async (name) => {
+		const skill = skills.get(name);
+		if (!skill) return;
+		try { blocks.set(name, await loadSkill(skill, Infinity)); } catch { return; }
+	}));
+	if (!blocks.size) return undefined;
+	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 ? token : blocks.get(name) ?? token);
 }
