@@ -199,3 +199,20 @@ test("a run started by a custom message skips autoload without a prompt", async 
 	const result = await handlers.get("before_agent_start")![0]({ messageType: "custom", message: { customType: "background-bash", content: "audit security vulnerabilities" }, systemPromptOptions: options }, ctx);
 	assert.equal(result, undefined);
 });
+
+test("skill commands found after session_start are offered, whatever the case of their name", async () => {
+	const { pi, handlers, commands } = createFakePi();
+	skillsCatalog(pi);
+	const providers: any[] = [];
+	const ctx: any = {
+		sessionManager: { getBranch: () => [] },
+		ui: { addAutocompleteProvider: (factory: any) => providers.push(factory), getEditorComponent: () => undefined, setEditorComponent() {} },
+	};
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	commands.push({ name: "skill:Deploy-Prod", description: "", source: "skill", sourceInfo: { path: "/x", baseDir: "/x" } });
+	const autocomplete = providers[0]({ getSuggestions: async () => null, applyCompletion: () => ({}) });
+	const signal = new AbortController().signal;
+	const found = await autocomplete.getSuggestions(["/deploy"], 0, "/deploy".length, { signal });
+	assert.equal(found.items[0].value, "skill:Deploy-Prod");
+	assert.equal(found.prefix, "/deploy");
+});

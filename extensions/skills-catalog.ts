@@ -53,7 +53,8 @@ function installSkillsAutocompleteEditor(ui: ExtensionUIContext) {
 export default function skillsCatalog(pi: ExtensionAPI) {
 	let catalogEnabled = false;
 	let skillsIndex: { name: string; description: string; filePath: string; disableModelInvocation?: boolean }[] = [];
-	let skillSlashCommands: string[] = [];
+	// Read when a suggestion is asked for: skills found by resources_discover arrive after session_start.
+	const skillSlashCommands = () => pi.getCommands().filter((command) => command.source === "skill").map((command) => command.name.slice("skill:".length));
 	let autocompleteEditorInstalled = false;
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -103,9 +104,6 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	function restoreState(ctx: ExtensionContext) {
 		const branch = ctx.sessionManager.getBranch();
 		catalogEnabled = getLastState(branch);
-		skillSlashCommands = pi.getCommands()
-			.filter((command) => command.source === "skill")
-			.map((command) => command.name.slice("skill:".length));
 	}
 
 	pi.on("session_start", (_event, ctx) => {
@@ -120,9 +118,9 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 				const prefix = command.token.toLowerCase();
 				const query = prefix.slice(1).replace(/^skill:/u, "");
-				const matched = skillSlashCommands
-					.filter((name) => isFuzzyMatch(query, name))
-					.sort((left, right) => Number(!left.startsWith(query)) - Number(!right.startsWith(query)) || left.localeCompare(right));
+				const matched = skillSlashCommands()
+					.filter((name) => isFuzzyMatch(query, name.toLowerCase()))
+					.sort((left, right) => Number(!left.toLowerCase().startsWith(query)) - Number(!right.toLowerCase().startsWith(query)) || left.localeCompare(right));
 				const atMessageStart = beforeCursor.slice(0, command.index).trim() === "";
 				const existing = await current.getSuggestions(lines, cursorLine, cursorCol, options);
 				if (matched.length === 0) return existing;

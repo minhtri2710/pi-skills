@@ -92,7 +92,7 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 }
 
 // A parse error can quote a credential from the file, so only the file is named.
-type McpServer = { enabled?: boolean; url?: string; command?: string; args?: string[] };
+type McpServer = { enabled?: boolean; url?: string; command?: string; args?: unknown; type?: string };
 function parseMcp(file: string, text: string): { mcpServers?: Record<string, McpServer | undefined> } {
 	let parsed: unknown;
 	try { parsed = JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON`); }
@@ -112,7 +112,7 @@ export async function loadMcp(where: Where) {
 		try { text = await readFile(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
 		const servers = parseMcp(file, text).mcpServers ?? {};
 		for (const [name, server] of Object.entries(servers)) {
-			items.push({ type: "mcp", file, name, label: name, enabled: server?.enabled !== false, description: `${server?.url ?? [server?.command, ...(server?.args ?? [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
+			items.push({ type: "mcp", file, name, label: name, enabled: server?.enabled !== false, description: `${server?.url ?? [server?.command, ...(Array.isArray(server?.args) ? server.args : [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
 		}
 	}
 	return items;
@@ -131,7 +131,10 @@ async function writeMcp(item: McpItem, enabled: boolean) {
 	const servers = document.mcpServers;
 	const server = servers && Object.hasOwn(servers, item.name) ? servers[item.name] : undefined;
 	if (!server || typeof server !== "object" || Array.isArray(server)) throw new Error(`${item.name} is no longer in ${item.file}; reopen /config.`);
-	if (enabled) delete server.enabled; else server.enabled = false;
+	// A project override with no definition of its own would otherwise inherit the global server's enabled: false.
+	if (!enabled) server.enabled = false;
+	else if (server.command === undefined && server.url === undefined && server.type === undefined) server.enabled = true;
+	else delete server.enabled;
 	const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
 	const temporary = `${file}.${randomUUID()}.tmp`;
 	try {
@@ -164,6 +167,8 @@ export class ConfigView {
 	done: () => void;
 	notify: (message: string, level: "info" | "warning" | "error") => void;
 	saving: Set<Promise<void>>;
+	/** The newest toggle of each item: an older one that finishes later must not overwrite it. */
+	latest = new Map<Item, number>();
 	list!: SettingsList;
 
 	constructor(tabs: Tab[], { requestRender, done, notify, border = (text) => text }: { requestRender: () => void; done: () => void; notify: ConfigView["notify"]; border?: (text: string) => string }) {
@@ -188,12 +193,16 @@ export class ConfigView {
 	change(tab: Tab, id: string, value: string) {
 		const item = tab.items[Number(id)];
 		const enabled = value === "on";
+		const order = (this.latest.get(item) ?? 0) + 1;
+		this.latest.set(item, order);
+		const current = () => this.latest.get(item) === order;
 		const save = Promise.resolve().then(() => tab.toggle(item, enabled)).then((result) => {
+			if (!current()) return;
 			const actual = typeof result === "boolean" ? result : enabled;
 			item.enabled = actual;
 			if (actual !== enabled) this.notify(`${item.label}: Pi does not apply a filter here; it stays ${actual ? "on" : "off"}.`, "warning");
 		}, (error) => {
-			this.notify(`${item.label}: ${error.message}`, "error");
+			if (current()) this.notify(`${item.label}: ${error.message}`, "error");
 		}).finally(() => {
 			this.saving.delete(save);
 			if (this.tabs[this.index] === tab) this.list.updateValue(id, item.enabled ? "on" : "off");
@@ -242,7 +251,7 @@ export default function config(pi: ExtensionAPI) {
 			// A resource toggle is read back from Pi, so a filter Pi ignores shows as such instead of a false "off".
 			const resource = async (item: ResourceItem, enabled: boolean) => {
 				await toggleResource(resources.settingsManager, item, enabled, where);
-				const fresh = await loadResources(where);
+				const fresh = await serial(resources.settingsManager, () => loadResources(where));
 				const actual = fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
 				if (actual !== item.enabled) reload = true;
 				return actual;

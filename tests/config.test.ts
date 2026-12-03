@@ -207,3 +207,36 @@ test("a long tab shows ten rows like /settings and scrolls with the selection", 
 	assert.ok(visible().includes("tool-20"));
 	assert.ok(!visible().includes("tool-00"));
 });
+
+test("a project override without its own definition turns a global server back on, and a malformed args entry does not break the list", async () => {
+	const { cwd, agentDir, where, cleanup } = await fixture();
+	try {
+		const trusted = { ...where, projectTrusted: true };
+		await mkdir(join(cwd, ".pi"), { recursive: true });
+		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp", enabled: false }, bad: { command: "uvx", args: "not-a-list" } } }));
+		await writeFile(join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { docs: { enabled: false } } }));
+		const servers = await config.loadMcp(trusted);
+		assert.deepEqual(servers.map((item) => [item.name, item.enabled]), [["docs", false], ["bad", true], ["docs", false]]);
+		await config.toggleMcp(servers[2], true);
+		assert.deepEqual(JSON.parse(await readFile(join(cwd, ".pi/mcp.json"), "utf8")).mcpServers.docs, { enabled: true });
+	} finally {
+		await cleanup();
+	}
+});
+
+test("a toggle that finishes after a newer one on the same item does not overwrite it", async () => {
+	const item = { label: "x", enabled: true };
+	const releases: (() => void)[] = [], notes: string[] = [];
+	const tab = { title: "T", items: [item], hint: "", empty: "", toggle: (_item: unknown, enabled: boolean) => new Promise<boolean>((resolve) => releases.push(() => resolve(enabled))) };
+	const view = new config.ConfigView([tab], { requestRender() {}, done() {}, notify: (message) => notes.push(message) });
+	view.change(tab, "0", "off");
+	view.change(tab, "0", "on");
+	await new Promise((resolve) => setImmediate(resolve));
+	// The newer toggle answers first, the older one last.
+	releases[1]();
+	while (view.saving.size > 1) await new Promise((resolve) => setImmediate(resolve));
+	releases[0]();
+	while (view.saving.size) await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(item.enabled, true);
+	assert.deepEqual(notes, []);
+});
