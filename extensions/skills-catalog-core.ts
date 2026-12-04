@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-const STATE_ENTRY = "skills-catalog-state";
+export const STATE_ENTRY = "skills-catalog-state";
 const STOP_WORDS = new Set([
 	"about", "after", "also", "and", "any", "are", "can", "could", "for", "from", "have", "help", "how", "into", "make", "need", "please", "that", "the", "this", "use", "using", "with", "work",
 	"các", "có", "cho", "giúp", "khi", "là", "một", "này", "tôi", "trong", "và", "với",
@@ -37,7 +37,8 @@ function tokenize(value: string): string[] {
 }
 
 export function matchSkills<T extends SkillInfo>(query: string, skills: readonly T[]) {
-	const queryTerms = new Set(tokenize(query).filter((term) => !STOP_WORDS.has(term)));
+	// A word of one or two letters (is, in, of) says nothing about which skill is meant.
+	const queryTerms = new Set(tokenize(query).filter((term) => term.length >= 3 && !STOP_WORDS.has(term)));
 	if (queryTerms.size === 0) return [];
 	return skills.map((skill) => {
 		const nameTerms = new Set(tokenize(skill.name));

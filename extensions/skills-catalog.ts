@@ -1,9 +1,8 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills, skillOverhead } from "./skills-catalog-core.ts";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills, skillOverhead, STATE_ENTRY } from "./skills-catalog-core.ts";
 
-const STATE_ENTRY = "skills-catalog-state";
 const MAX_RESULTS = 8;
 const SEPARATOR = "\n\n";
 
