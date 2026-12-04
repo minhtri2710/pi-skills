@@ -24,6 +24,8 @@ pi --extension /path/to/pi-config
 - Run `/skills on` or `/skills off` to show or hide the skill catalog metadata in the model context.
 - When the catalog is hidden, Pi can call `skill_search` to match installed skill names and descriptions and load `SKILL.md` content. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
 
+A `/skill:name` written after ordinary text is expanded as if it began the message, but a message that starts with `/` is left to Pi: no `/skill:` mention in it is expanded.
+
 Skills with `disable-model-invocation: true` are excluded from model-facing skill lists, but remain available for explicit `/skill:name` calls.
 
 Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input. Combined `skill_search` output is limited to 24,000 characters across returned skills.
