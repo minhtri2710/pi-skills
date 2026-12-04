@@ -59,8 +59,11 @@ function installSkillsAutocompleteEditor(ui: ExtensionUIContext) {
 export default function skillsCatalog(pi: ExtensionAPI) {
 	let catalogEnabled = false;
 	let skillsIndex: { name: string; description: string; filePath: string; disableModelInvocation?: boolean }[] = [];
-	// Read when a suggestion is asked for: skills found by resources_discover arrive after session_start.
-	const skillSlashCommands = () => pi.getCommands().filter((command) => command.source === "skill").map((command) => command.name.slice("skill:".length));
+	// Read when a suggestion is asked for: skills found by resources_discover arrive after session_start, or fall back to skillsIndex when enableSkillCommands is false.
+	const skillSlashCommands = () => {
+		const registered = pi.getCommands().filter((command) => command.source === "skill").map((command) => command.name.slice("skill:".length));
+		return registered.length > 0 ? registered : skillsIndex.map((skill) => skill.name);
+	};
 	let autocompleteEditorInstalled = false;
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -115,6 +118,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		restoreState(ctx);
 		if (autocompleteEditorInstalled) return;
+		if ((ctx.mode !== undefined && ctx.mode !== "tui") || (ctx as { hasUI?: boolean }).hasUI === false || !ctx.ui?.addAutocompleteProvider) return;
 		ctx.ui.addAutocompleteProvider((current) => ({
 			...current,
 			async getSuggestions(lines, cursorLine, cursorCol, options) {
@@ -158,10 +162,14 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 	// Pi expands `/skill:name` at the start of a message only; a skill named anywhere else is added here, before Pi reads the text.
 	pi.on("input", async (event) => {
+		if (event.text.trimStart().startsWith("/")) return { action: "continue" as const };
 		const skills = new Map(pi.getCommands().filter((command) => command.source === "skill").map((command) => {
 			const name = command.name.slice("skill:".length);
 			return [name, { name, filePath: command.sourceInfo.path }] as const;
 		}));
+		for (const skill of skillsIndex) {
+			if (!skills.has(skill.name)) skills.set(skill.name, { name: skill.name, filePath: skill.filePath });
+		}
 		const text = await expandSkillTokens(event.text, skills);
 		return text === undefined ? { action: "continue" as const } : { action: "transform" as const, text };
 	});
@@ -193,11 +201,20 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		parameters: Type.Object({
 			query: Type.String({ description: "Task or capability to find a matching skill for" }),
 		}),
+		outputSchema: Type.Object({
+			matches: Type.Array(Type.Object({
+				name: Type.String(),
+				description: Type.String(),
+				filePath: Type.String(),
+				score: Type.Number(),
+			})),
+		}),
 		async execute(_toolCallId, { query }) {
 			const skills = skillsIndex.filter((skill) => !skill.disableModelInvocation);
 			const matches = matchSkills(query, skills).slice(0, MAX_RESULTS);
 			if (matches.length === 0) {
-				return { content: [{ type: "text", text: "No matching skills found." }], details: { matches: [] } };
+				const empty = { matches: [] };
+				return { content: [{ type: "text", text: "No matching skills found." }], details: empty, structuredContent: empty };
 			}
 
 			let remaining = 24_000;
@@ -219,12 +236,15 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 				if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
 			}
 			if (blocks.length === 0) {
-				return { content: [{ type: "text", text: "No matching skills found." }], details: { matches: [] } };
+				const empty = { matches: [] };
+				return { content: [{ type: "text", text: "No matching skills found." }], details: empty, structuredContent: empty };
 			}
 
+			const resultMatches = loadedMatches.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score }));
 			return {
 				content: [{ type: "text", text: blocks.join(SEPARATOR) }],
-				details: { matches: loadedMatches.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) },
+				details: { matches: resultMatches },
+				structuredContent: { matches: resultMatches },
 			};
 		},
 	});

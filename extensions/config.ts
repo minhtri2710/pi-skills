@@ -32,13 +32,21 @@ export async function loadResources({ cwd, agentDir, projectTrusted }: Where) {
 	// A settings file that does not parse is a failed open, as it is for a toggle.
 	const unreadable = settingsManager.drainErrors();
 	if (unreadable.length) throw new Error(unreadable.map(({ error }) => error.message).join("; "));
-	const resolved = await new DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve(async () => "skip");
+	const resolved = await new DefaultPackageManager({ cwd, agentDir, settingsManager, commandOutput: "capture" }).resolve(async () => "skip");
 	const saved = (resource: ResolvedResource) => resource.metadata.scope !== "temporary";
 	const skills = await Promise.all(resolved.skills.filter(saved).map(async (resource): Promise<ResourceItem> => ({ type: "skills", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, ...await skillLabel(resource.path) })));
 	const roots = resolved.extensions.map((resource) => resource.metadata.packageRoot);
 	const extensions = resolved.extensions.filter(saved).map((resource): ResourceItem => {
 		const root = resource.metadata.packageRoot;
-		const label = root ? basename(root) + (roots.filter((other) => other === root).length > 1 ? ` / ${relative(root, resource.path)}` : "") : basename(resource.path).replace(/^index\.[jt]s$/, basename(dirname(resource.path)));
+		let label: string;
+		if (root) {
+			label = basename(root) + (roots.filter((other) => other === root).length > 1 ? ` / ${relative(root, resource.path)}` : "");
+		} else if (resource.metadata.source === "builtin" || resource.path.startsWith("builtin:")) {
+			label = resource.path;
+		} else {
+			const file = basename(resource.path);
+			label = /^index\.[jt]s$/.test(file) ? basename(dirname(resource.path)) : file;
+		}
 		return { type: "extensions", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, label, description: resource.metadata.source };
 	});
 	return { settingsManager, skills, extensions };
@@ -77,6 +85,7 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 	// A filter that names the same file another way (./a, a/, an absolute path) is replaced too, or it would override the new one.
 	const same = (entry: string, pattern: string) => {
 		const value = strip(entry).replace(/\/+$/, "");
+		if (pattern.startsWith("builtin:") || /^<[a-z-]+:/i.test(pattern)) return normalize(value) === normalize(pattern);
 		const candidates = [pattern];
 		if (basename(pattern) === "SKILL.md") candidates.push(dirname(pattern));
 		return candidates.some((candidate) => normalize(value) === normalize(candidate) || resolve(base, value) === resolve(base, candidate));
@@ -85,10 +94,15 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 	const mark = (list: string[], pattern: string, emptyMeansOff: boolean) => [...(emptyMeansOff && list.length === 0 ? ["!**"] : []), ...list.filter((entry) => !/^[!+-]/.test(entry) || !same(entry, pattern)), `${enabled ? "+" : "-"}${pattern}`];
 	const base = item.metadata.baseDir ?? (item.metadata.origin === "top-level" ? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir) : dirname(item.path));
 	if (item.metadata.origin === "top-level") {
-		const pattern = relative(base, item.path);
+		const pattern = item.metadata.source === "builtin" || item.path.startsWith("builtin:") ? item.path : relative(base, item.path);
 		const next = mark(settings[item.type] ?? [], pattern, false);
-		if (item.type === "skills") project ? settingsManager.setProjectSkillPaths(next) : settingsManager.setSkillPaths(next);
-		else project ? settingsManager.setProjectExtensionPaths(next) : settingsManager.setExtensionPaths(next);
+		if (item.type === "skills") {
+			if (project) settingsManager.setProjectSkillPaths(next);
+			else settingsManager.setSkillPaths(next);
+		} else {
+			if (project) settingsManager.setProjectExtensionPaths(next);
+			else settingsManager.setExtensionPaths(next);
+		}
 	} else {
 		const packages = [...(settings.packages ?? [])];
 		const index = packages.findIndex((entry) => (typeof entry === "string" ? entry : entry.source) === item.metadata.source);
@@ -98,7 +112,8 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 		const filters = typeof current === "string" ? undefined : current[item.type];
 		entry[item.type] = mark(filters ?? [], relative(base, item.path), filters !== undefined);
 		packages[index] = entry;
-		project ? settingsManager.setProjectPackages(packages) : settingsManager.setPackages(packages);
+		if (project) settingsManager.setProjectPackages(packages);
+		else settingsManager.setPackages(packages);
 	}
 	await settingsManager.flush();
 	failed();
@@ -120,7 +135,7 @@ const mcpFiles = ({ cwd, agentDir, projectTrusted }: Where) => [join(agentDir, "
 /** MCP servers in the user's and, in a trusted project, the project's `mcp.json`; ON means enabled, not connected. */
 export async function loadMcp(where: Where) {
 	const items: McpItem[] = [];
-	const inherited = new Map<string, boolean>();
+	const inherited = new Map<string, { enabled: boolean; target: string }>();
 	for (const [fileIndex, file] of mcpFiles(where).entries()) {
 		let text: string;
 		try { text = await readFile(file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
@@ -128,9 +143,20 @@ export async function loadMcp(where: Where) {
 		for (const [name, server] of Object.entries(servers)) {
 			// Only an object is a server; Pi's loader skips the rest.
 			if (!server || typeof server !== "object" || Array.isArray(server)) continue;
-			const enabled = fileIndex === 0 ? server.enabled !== false : server.enabled ?? inherited.get(name) ?? true;
-			if (fileIndex === 0) inherited.set(name, enabled);
-			items.push({ type: "mcp", file, name, label: name, enabled, description: `${server.url ?? [server.command, ...(Array.isArray(server.args) ? server.args : [])].filter(Boolean).join(" ")} (${file === mcpFiles(where)[0] ? "user" : "project"})` });
+			const isOverride = server.command === undefined && server.url === undefined && server.type === undefined;
+			const target = server.url ?? [server.command, ...(Array.isArray(server.args) ? server.args : [])].filter(Boolean).join(" ");
+			let enabled: boolean;
+			if (fileIndex === 0) {
+				enabled = server.enabled !== false;
+				inherited.set(name, { enabled, target });
+			} else if (isOverride) {
+				enabled = server.enabled ?? inherited.get(name)?.enabled ?? true;
+			} else {
+				enabled = server.enabled !== false;
+			}
+			const shownTarget = target || inherited.get(name)?.target || "";
+			const scopeLabel = fileIndex === 0 ? "user" : isOverride && inherited.has(name) ? "project override" : "project";
+			items.push({ type: "mcp", file, name, label: name, enabled, description: `${shownTarget ? `${shownTarget} ` : ""}(${scopeLabel})` });
 		}
 	}
 	return items;
@@ -282,7 +308,10 @@ export default function config(pi: ExtensionAPI) {
 				tab(TABS[3], servers, async (item, enabled) => { await toggleMcp(item, enabled); reload = true; }, "Saved to mcp.json; ON means enabled, not connected (see /mcp).", "No MCP servers"),
 			];
 			let view: ConfigView | undefined;
-			await ctx.ui.custom<void>((tui, theme, _keybindings, done) => view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done: () => done(), notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) }));
+			await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
+				view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done: () => done(), notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) });
+				return view;
+			});
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;

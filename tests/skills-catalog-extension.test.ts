@@ -335,3 +335,74 @@ test("the autocomplete editor hook opens the menu for a slash at the start of a 
 		assert.equal(triggered, expected, "line " + line);
 	}
 });
+
+/** A catalog whose session has no skill slash commands (enableSkillCommands: false) and one indexed skill, `security-audit`. */
+async function indexedSkill(directory: string) {
+	const filePath = join(directory, "SKILL.md");
+	await writeFile(filePath, "---\nname: security-audit\ndescription: Audit code for security vulnerabilities\n---\nAudit body", "utf8");
+	const { pi, handlers, registrations } = createFakePi();
+	(pi as any).getCommands = () => [];
+	skillsCatalog(pi);
+	await handlers.get("before_agent_start")![0](
+		{ type: "before_agent_start", prompt: "hello", messageType: "user", systemPromptOptions: { sections: { skills: "<available_skills></available_skills>" }, skills: [{ name: "security-audit", description: "Audit code for security vulnerabilities", filePath }] } },
+		{ sessionManager: { getBranch: () => [] } },
+	);
+	return { handlers, registrations };
+}
+
+test("a non-TUI session_start adds no autocomplete", async () => {
+	const { pi, handlers } = createFakePi();
+	skillsCatalog(pi);
+	let added = false;
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { mode: "rpc", sessionManager: { getBranch: () => [] }, ui: { addAutocompleteProvider: () => { added = true; } } });
+	assert.equal(added, false);
+});
+
+test("a /skill: token inside a slash command's arguments is left untouched", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { handlers } = await indexedSkill(directory);
+		assert.deepEqual(await handlers.get("input")![0]({ type: "input", text: "/config check /skill:security-audit", source: "interactive" }, {}), { action: "continue" });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a /skill: token expands from the skills index when Pi has no skill commands", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { handlers } = await indexedSkill(directory);
+		const expanded = await handlers.get("input")![0]({ type: "input", text: "please run /skill:security-audit now", source: "interactive" }, {});
+		assert.equal(expanded.action, "transform");
+		assert.match(expanded.text, /Audit body/);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("skill_search returns its matches as structuredContent", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { registrations } = await indexedSkill(directory);
+		const result = await registrations.tools.get("skill_search").execute("id", { query: "security audit" });
+		assert.equal(result.structuredContent.matches.length, 1);
+		assert.equal(result.structuredContent.matches[0].name, "security-audit");
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a before_agent_start with no skills empties the index, so skill_search finds nothing", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { handlers, registrations } = await indexedSkill(directory);
+		await handlers.get("before_agent_start")![0](
+			{ type: "before_agent_start", prompt: "hello", messageType: "user", systemPromptOptions: { sections: {}, skills: [] } },
+			{ sessionManager: { getBranch: () => [] } },
+		);
+		const result = await registrations.tools.get("skill_search").execute("id", { query: "security audit" });
+		assert.equal(result.structuredContent.matches.length, 0);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

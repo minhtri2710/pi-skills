@@ -338,3 +338,35 @@ test("a toggle that finishes after a newer one on the same item does not overwri
 	assert.equal(updates, 1);
 	assert.deepEqual(notes, []);
 });
+
+async function mcpFixture() {
+	const f = await fixture();
+	const trusted = { ...f.where, projectTrusted: true };
+	await mkdir(join(f.cwd, ".pi"), { recursive: true });
+	return { ...f, trusted };
+}
+
+test("loadMcp lists a project definition next to the global one it overrides", async () => {
+	const { agentDir, cwd, trusted, cleanup } = await mcpFixture();
+	try {
+		await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "https://global.example/mcp", enabled: false } } }));
+		await writeFile(join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "https://project.example/mcp" } } }));
+		const servers = await config.loadMcp(trusted);
+		assert.deepEqual(servers.map((s) => [s.name, s.enabled]), [["docs", false], ["docs", true]]);
+	} finally {
+		await cleanup();
+	}
+});
+
+test("toggleResource disables a builtin extension by its builtin: path", async () => {
+	const { agentDir, cwd, where, cleanup } = await fixture();
+	try {
+		const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+		const sm = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+		const builtinItem = { type: "extensions" as const, path: "builtin:mcp", enabled: true, metadata: { source: "builtin", scope: "user" as const, origin: "top-level" as const }, label: "builtin:mcp", description: "builtin" };
+		await config.toggleResource(sm, builtinItem, false, where);
+		assert.deepEqual(sm.getGlobalSettings().extensions, ["-builtin:mcp"]);
+	} finally {
+		await cleanup();
+	}
+});
