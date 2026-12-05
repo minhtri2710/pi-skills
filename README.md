@@ -30,4 +30,8 @@ Skills with `disable-model-invocation: true` are excluded from model-facing skil
 
 Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input. Combined `skill_search` output is limited to 24,000 characters across returned skills.
 
+## Durable workers
+
+While this extension is loaded, durable workers (pi-swarm workers, pi-teamwork tasks, the pi-orchestrator executor) can select a `skill_search` tool of the extension `workers.ext.pi-config-skills`. It runs the same search over the skills of the main session's latest turn, and a one-line prompt hint appears only while a worker's request offers the tool. It is offered, not forced: a pi-teamwork role gets it only when the role lists `skill_search`, and the default roles do not. The tool and the registry key on `globalThis` are pi-durable-shared internals that pi-config mirrors without depending on it.
+
 Run tests with `npm test` from this directory.

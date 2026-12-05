@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { Type } from "typebox";
 
 export const STATE_ENTRY = "skills-catalog-state";
 const STOP_WORDS = new Set([
@@ -104,4 +105,73 @@ export async function expandSkillTokens(text: string, skills: ReadonlyMap<string
 	}));
 	if (!blocks.size) return undefined;
 	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 ? token : blocks.get(name) ?? token);
+}
+
+const MAX_RESULTS = 8;
+const SEPARATOR = "\n\n";
+const NO_MATCH = "No matching skills found.";
+export type SearchableSkill = { name: string; description: string; filePath: string; disableModelInvocation?: boolean };
+export type SkillMatches = { matches: { name: string; description: string; filePath: string; score: number }[] };
+
+/** The one skill_search implementation, for the main agent's tool and the durable workers' tool: the best matches among the skills a model may invoke, their SKILL.md loaded within 24000 characters in all. */
+export async function searchSkills(query: string, skills: readonly SearchableSkill[]): Promise<{ text: string; structured: SkillMatches }> {
+	const none = { text: NO_MATCH, structured: { matches: [] } };
+	const matches = matchSkills(query, skills.filter((skill) => !skill.disableModelInvocation)).slice(0, MAX_RESULTS);
+	let remaining = 24_000;
+	const blocks: string[] = [];
+	const loaded: typeof matches = [];
+	for (const entry of matches) {
+		if (remaining <= 0) break;
+		const room = remaining - skillOverhead(entry.skill);
+		if (room <= 0) break;
+		let block;
+		try {
+			block = await loadSkill(entry.skill, room);
+		} catch {
+			continue;
+		}
+		remaining -= block.length + SEPARATOR.length;
+		blocks.push(block);
+		loaded.push(entry);
+		if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
+	}
+	if (blocks.length === 0) return none;
+	return { text: blocks.join(SEPARATOR), structured: { matches: loaded.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) } };
+}
+
+export const SKILL_SEARCH_DESCRIPTION = "Search installed skill names and descriptions, then load matching SKILL.md instructions on demand. Use when a task needs specialized workflow guidance.";
+export const skillSearchParameters = Type.Object({ query: Type.String({ description: "Task or capability to find a matching skill for" }) });
+
+// shortcut: the Symbol key and the "workers.ext." prefix are pi-durable-shared internals and the tool and section are plain objects shaped like pi-durable's ToolRegistration and PromptSection, so pi-config needs no dependency on pi-durable; switch to registerWorkerExtension and defineTool if pi-config ever depends on pi-durable-shared.
+const WORKER_EXTENSIONS = Symbol.for("pi-durable-shared.worker-extensions");
+export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
+
+/** The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode). */
+export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[]) {
+	return {
+		name: WORKER_EXTENSION_NAME,
+		tools: [{
+			name: "skill_search",
+			description: SKILL_SEARCH_DESCRIPTION,
+			parameters: skillSearchParameters,
+			replay: "safe" as const,
+			async execute(args: { query: string }) {
+				const { text, structured } = await searchSkills(args.query, getSkills());
+				return { output: [{ type: "text" as const, text }], structuredOutput: structured };
+			},
+		}],
+		sections: [{
+			key: "skill_search",
+			render: (input: { agent: { tools: { name: string }[]; callable?: { name: string }[] } }) => [...input.agent.tools, ...(input.agent.callable ?? [])].some((tool) => tool.name === "skill_search") ? "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill." : undefined,
+		}],
+	};
+}
+
+/** Puts the extension into the registry of worker extensions on globalThis, creating it when missing and keeping the other entries. Returns a function that removes the entry, unless another object has replaced it since. */
+export function registerWorkerSkills(getSkills: () => readonly SearchableSkill[]) {
+	const g = globalThis as Record<symbol, unknown>;
+	const registry = (g[WORKER_EXTENSIONS] ??= new Map<string, unknown>()) as Map<string, unknown>;
+	const extension = workerSkillsExtension(getSkills);
+	registry.set(WORKER_EXTENSION_NAME, extension);
+	return () => { if (registry.get(WORKER_EXTENSION_NAME) === extension) registry.delete(WORKER_EXTENSION_NAME); };
 }

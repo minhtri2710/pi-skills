@@ -1,10 +1,7 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, matchSkills, skillOverhead, STATE_ENTRY } from "./skills-catalog-core.ts";
-
-const MAX_RESULTS = 8;
-const SEPARATOR = "\n\n";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_SEARCH_DESCRIPTION, skillSearchParameters, STATE_ENTRY } from "./skills-catalog-core.ts";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
@@ -115,6 +112,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		offerWorkerSkills();
 		restoreState(ctx);
 		if (autocompleteEditorInstalled) return;
 		if ((ctx.mode !== undefined && ctx.mode !== "tui") || (ctx as { hasUI?: boolean }).hasUI === false || !ctx.ui?.addAutocompleteProvider) return;
@@ -195,11 +193,9 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "skill_search",
 		label: "Search Skills",
-		description: "Search installed skill names and descriptions, then load matching SKILL.md instructions on demand. Use when a task needs specialized workflow guidance.",
+		description: SKILL_SEARCH_DESCRIPTION,
 		annotations: { readOnlyHint: true },
-		parameters: Type.Object({
-			query: Type.String({ description: "Task or capability to find a matching skill for" }),
-		}),
+		parameters: skillSearchParameters,
 		outputSchema: Type.Object({
 			matches: Type.Array(Type.Object({
 				name: Type.String(),
@@ -209,42 +205,16 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 			})),
 		}),
 		async execute(_toolCallId, { query }) {
-			const skills = skillsIndex.filter((skill) => !skill.disableModelInvocation);
-			const matches = matchSkills(query, skills).slice(0, MAX_RESULTS);
-			if (matches.length === 0) {
-				const empty = { matches: [] };
-				return { content: [{ type: "text", text: "No matching skills found." }], details: empty, structuredContent: empty };
-			}
-
-			let remaining = 24_000;
-			const blocks: string[] = [];
-			const loadedMatches: typeof matches = [];
-			for (const entry of matches) {
-				if (remaining <= 0) break;
-				const room = remaining - skillOverhead(entry.skill);
-				if (room <= 0) break;
-				let block;
-				try {
-					block = await loadSkill(entry.skill, room);
-				} catch {
-					continue;
-				}
-				remaining -= block.length + SEPARATOR.length;
-				blocks.push(block);
-				loadedMatches.push(entry);
-				if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
-			}
-			if (blocks.length === 0) {
-				const empty = { matches: [] };
-				return { content: [{ type: "text", text: "No matching skills found." }], details: empty, structuredContent: empty };
-			}
-
-			const resultMatches = loadedMatches.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score }));
-			return {
-				content: [{ type: "text", text: blocks.join(SEPARATOR) }],
-				details: { matches: resultMatches },
-				structuredContent: { matches: resultMatches },
-			};
+			const { text, structured } = await searchSkills(query, skillsIndex);
+			return { content: [{ type: "text", text }], details: structured, structuredContent: structured };
 		},
+	});
+
+	// Registered at load, and again by each session start: a shutdown that is no reload withdraws the extension.
+	let unregisterWorkerSkills: (() => void) | undefined;
+	function offerWorkerSkills() { unregisterWorkerSkills ??= registerWorkerSkills(() => skillsIndex); }
+	offerWorkerSkills();
+	pi.on("session_shutdown", (event) => {
+		if (event.reason !== "reload") { unregisterWorkerSkills?.(); unregisterWorkerSkills = undefined; }
 	});
 }
