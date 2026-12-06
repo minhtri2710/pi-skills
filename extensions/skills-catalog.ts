@@ -1,7 +1,7 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_SEARCH_DESCRIPTION, skillSearchParameters, STATE_ENTRY } from "./skills-catalog-core.ts";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, STATE_ENTRY } from "./skills-catalog-core.ts";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
@@ -73,7 +73,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		if (!catalogEnabled) {
 			delete event.systemPromptOptions.sections.skills;
 			event.systemPromptOptions.skills = [];
-			event.systemPromptOptions.sections.skill_search = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill. Skill names and descriptions are not included in the prompt.";
+			event.systemPromptOptions.sections.skill_search = SKILL_SEARCH_HINT + " Skill names and descriptions are not included in the prompt.";
 
 			// Only a user prompt carries text to match; custom-message runs (for example job notices) have none.
 			if (event.messageType === "user" && skills.length > 0) {
@@ -83,7 +83,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 					try {
 						return {
 							message: {
-								customType: "skill-autoload",
+								customType: SKILL_AUTOLOAD,
 								content: await loadSkill(match.skill),
 								display: false,
 								details: { skill: match.skill.name, score: match.score },
