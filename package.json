@@ -12,8 +12,9 @@
     ]
   },
   "scripts": {
-    "test": "node --test tests/*.test.ts",
-    "typecheck": "tsc -p ."
+    "test": "npm run lint:state && node --test tests/*.test.ts",
+    "typecheck": "tsc -p .",
+    "lint:state": "pi-lint-state"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0",
@@ -27,5 +28,9 @@
     "typebox": "1.4.7",
     "typescript": "^7.0.2"
   },
-  "description": "Pi extension: /config toggles skills, extensions, tools and MCP servers; the skill catalog stays out of the model context, with skill_search and conservative autoload. Durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select skill_search too."
+  "description": "Pi extension: /config toggles skills, extensions, tools and MCP servers; the skill catalog stays out of the model context, with skill_search and conservative autoload. Durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select skill_search too.",
+  "dependencies": {
+    "@earendil-works/pi-durable": "1.8.0",
+    "@minhtri2710/pi-durable-shared": "^3.0.0"
+  }
 }
