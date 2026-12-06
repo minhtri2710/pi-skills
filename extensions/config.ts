@@ -1,4 +1,5 @@
 import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager, type ExtensionAPI, type PackageSource, type PathMetadata, type ResolvedResource } from "@earendil-works/pi-coding-agent";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -53,12 +54,14 @@ export async function loadResources({ cwd, agentDir, projectTrusted }: Where) {
 }
 
 /** Runs `task` after the earlier ones for `key`, so each reads what the one before wrote. */
-const queues = new Map<unknown, Promise<unknown>>();
+// Process-wide, so a /reload's second copy of this module queues behind the first's writes instead of racing them.
+const queues = () => processState("pi-config.queues", () => new Map<unknown, Promise<unknown>>());
 function serial<T>(key: unknown, task: () => Promise<T>): Promise<T> {
-	const run = (queues.get(key) ?? Promise.resolve()).then(task);
+	const map = queues();
+	const run = (map.get(key) ?? Promise.resolve()).then(task);
 	const queued = run.catch(() => {});
-	queues.set(key, queued);
-	void queued.then(() => { if (queues.get(key) === queued) queues.delete(key); });
+	map.set(key, queued);
+	void queued.then(() => { if (map.get(key) === queued) map.delete(key); });
 	return run;
 }
 
