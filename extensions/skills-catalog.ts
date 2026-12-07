@@ -175,9 +175,11 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 	pi.registerCommand("skills", {
 		description: "Show or hide the skill catalog in the model context; toggle single skills in /config",
-		getArgumentCompletions: (prefix) => ["on", "off"]
-			.filter((action) => action.startsWith(prefix))
-			.map((action) => ({ value: action, label: action })),
+		getArgumentCompletions: (prefix) => {
+			const values = ["on", "off"];
+			const hits = values.filter((value) => value.startsWith(prefix));
+			return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
+		},
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase();
 			if (action !== "on" && action !== "off") {
