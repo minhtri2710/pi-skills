@@ -68,6 +68,17 @@ test("loading a skill resolves its directory and bounds output", async () => {
 	}
 });
 
+test("a skill autoloaded before a compaction that dropped it may load again; one the compaction kept may not", () => {
+	const load = (id: string, skill: string) => ({ type: "custom_message", id, customType: "skill-autoload", details: { skill } });
+	const message = (id: string) => ({ type: "message", id });
+	const branch = [load("a", "dropped"), message("b"), load("c", "kept"), message("d"), { type: "compaction", id: "e", firstKeptEntryId: "c" }, load("f", "after")];
+	assert.deepEqual(getAutoloadedSkills(branch), ["kept", "after"]);
+	// A later compaction that keeps only what follows it drops the earlier ones too.
+	assert.deepEqual(getAutoloadedSkills([...branch, { type: "compaction", id: "g", firstKeptEntryId: "f" }]), ["after"]);
+	// A first kept entry that is not on the branch leaves only what follows the compaction.
+	assert.deepEqual(getAutoloadedSkills([load("a", "dropped"), { type: "compaction", id: "e", firstKeptEntryId: "gone" }, load("f", "after")]), ["after"]);
+});
+
 test("autoloaded skills are tracked from custom message entries on the branch", () => {
 	assert.deepEqual(getAutoloadedSkills([
 		{ type: "custom_message", customType: "skill-autoload", details: { skill: "security-audit" } },
