@@ -32,6 +32,6 @@ Search and automatic matching use exact word overlap, not semantic embeddings. A
 
 ## Durable workers
 
-While this extension is loaded, durable workers (pi-swarm workers, pi-teamwork tasks, the pi-orchestrator executor) can select a `skill_search` tool of the extension `workers.ext.pi-config-skills`. It runs the same search over the skills of the main session's latest turn, and a one-line prompt hint appears only while a worker's request offers the tool. It is offered, not forced: a pi-teamwork role gets it only when the role lists `skill_search`, and the default roles do not. It registers through pi-durable-shared's worker-extension registry.
+While this extension is loaded, durable workers (pi-swarm workers, pi-teamwork tasks, the pi-orchestrator executor) can select a `skill_search` tool of the extension `workers.ext.pi-config-skills`. It runs the same search over the skills of the main session's latest turn, and a one-line prompt hint appears only while a worker's request offers the tool. It is offered, not forced: pi-teamwork's built-in roles and project orchestrator, and `run_workflow` agents that name no `tools`, get it by default; a custom pi-teamwork role or a task or agent with its own `tools` gets it only when it lists `skill_search`. It registers through pi-durable-shared's worker-extension registry.
 
 Run tests with `npm test` from this directory.
