@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Type } from "typebox";
-import { defineExtension, defineTool, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, GenerationTask, hook, ProviderDoc, UserEntry, type Extension, type GenerationHooks, type HookApi, type ToolRegistration } from "@earendil-works/pi-durable";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 
 export const STATE_ENTRY = "skills-catalog-state";
@@ -162,8 +163,65 @@ export const SKILL_SEARCH_DESCRIPTION = "Search installed skill names and descri
 export const skillSearchParameters = Type.Object({ query: Type.String({ description: "Task or capability to find a matching skill for" }) });
 
 export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
+const HINT_SECTION = "skill_search";
+/** The most of a preloaded SKILL.md body a worker gets: every request of its conversation carries it. */
+const PRELOAD_MAX_CHARS = 12_000;
+/** Conversations whose preload decision is remembered; one that drops out decides again from the same first message. */
+const PRELOAD_MEMO_LIMIT = 256;
 
-/** The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode). */
+type RequestMessages = Parameters<GenerationHooks["beforeRequest"]>[0]["messages"];
+type RequestContext = Parameters<GenerationHooks["beforeRequest"]>[2];
+type UserMessage = Extract<RequestMessages[number], { role: "user" }>;
+
+// Per worker conversation (its provider sessionId): the skill block its requests carry, or null. Decided at its first
+// request and kept, so every request has the same prefix; a later change of the skill index or the tools never moves it.
+const preloads = processState("pi-config.worker-skill-preloads", () => new Map<string, string | null>());
+
+/** Whether the request's system messages show the skill_search hint, which renders exactly while the tool is offered. */
+function hintShown(messages: RequestMessages) {
+	let shown = false;
+	for (const message of messages) {
+		const value = message.role === "system" ? message.sections?.[HINT_SECTION] : undefined;
+		if (value !== undefined) shown = value !== null;
+	}
+	return shown;
+}
+
+const userText = (message: UserMessage) => typeof message.content === "string" ? message.content : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
+
+/** The text of the conversation's first user entry: its task, also after a compaction summarised it away. */
+async function firstUserText(api: HookApi, context: RequestContext) {
+	let cursor;
+	do {
+		const page = await api.entries({ order: "ascending" }, 16, cursor, context);
+		const message = page.items.find((entry) => UserEntry.is(entry))?.model?.[0];
+		if (message?.role === "user") return userText(message);
+		cursor = page.next;
+	} while (cursor !== undefined);
+	return undefined;
+}
+
+async function decidePreload(messages: RequestMessages, api: HookApi, context: RequestContext, skills: readonly SearchableSkill[]) {
+	if (!hintShown(messages)) return null;
+	const task = await firstUserText(api, context);
+	const match = task === undefined ? undefined : findAutoloadSkill(task, skills.filter((skill) => !skill.disableModelInvocation));
+	if (!match) return null;
+	try { return await loadSkill(match.skill, PRELOAD_MAX_CHARS); } catch { return null; }
+}
+
+/** The request with `block` leading its first user message, the same place in every request of the conversation. */
+function withPreload(messages: RequestMessages, block: string) {
+	const index = messages.findIndex((message) => message.role === "user");
+	if (index < 0) return undefined;
+	const user = messages[index] as UserMessage;
+	const content = typeof user.content === "string" ? [{ type: "text" as const, text: user.content }] : user.content;
+	return { messages: messages.with(index, { ...user, content: [{ type: "text", text: block }, ...content] }) };
+}
+
+/**
+ * The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode).
+ * While the hint shows, the skill the worker's task matches (findAutoloadSkill, as the main session autoloads one) leads its first user message in every request: workers rarely search on their own.
+ */
 export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[]) {
 	const skillSearch = defineTool({
 		name: "skill_search",
@@ -179,9 +237,22 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 		name: WORKER_EXTENSION_NAME,
 		tools: [skillSearch],
 		sections: [{
-			key: "skill_search",
+			key: HINT_SECTION,
 			render: (input) => [...input.agent.tools, ...(input.agent.callable ?? [])].some((tool) => tool.name === "skill_search") ? SKILL_SEARCH_HINT : undefined,
 		}],
+		hooks: [hook(GenerationTask, {
+			beforeRequest: async ({ messages }, api, context) => {
+				const sessionId = (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
+				if (sessionId === undefined) return undefined;
+				let block = preloads.get(sessionId);
+				if (block === undefined) {
+					block = await decidePreload(messages, api, context, getSkills());
+					if (preloads.size >= PRELOAD_MEMO_LIMIT) preloads.delete(preloads.keys().next().value!);
+					preloads.set(sessionId, block);
+				}
+				return block === null ? undefined : withPreload(messages, block);
+			},
+		})],
 	}) as Extension<ToolRegistration>;
 }
 

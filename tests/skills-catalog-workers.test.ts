@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerWorkerSkills, searchSkills, WORKER_EXTENSION_NAME } from "../extensions/skills-catalog-core.ts";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { registerWorkerSkills, searchSkills, workerSkillsExtension, WORKER_EXTENSION_NAME, type SearchableSkill } from "../extensions/skills-catalog-core.ts";
 
 const REGISTRY = Symbol.for("pi-durable-shared.worker-extensions");
 
@@ -70,6 +73,75 @@ test("registering offers skill_search to durable workers, keeps other entries, a
 		assert.equal(registry.get(other.name), other);
 	} finally {
 		if (saved === undefined) delete globals[REGISTRY]; else globals[REGISTRY] = saved;
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+/**
+ * Runs `tasks` as successive inputs of one durable worker conversation whose skill_search extension sees `getSkills`,
+ * offering the tools `tools`, and returns the messages of each model request.
+ */
+async function workerRequests(getSkills: () => readonly SearchableSkill[], tools: string[], tasks: string[]) {
+	const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
+	const requests: any[][] = [];
+	faux.setResponses(tasks.map(() => (context: any) => { requests.push(structuredClone(context.messages)); return fauxAssistantMessage("done"); }) as never);
+	const registry = { getAll: () => [model], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
+	const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: registry } as any;
+	const runtime = await getDurableRuntime(ctx, "pi-config-test", [workerSkillsExtension(getSkills)]);
+	try {
+		const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, tools: tools.map((name) => ({ name })) as never } }, BACKGROUND_CONTEXT);
+		for (const content of tasks) assert.equal((await (await worker.submit({ type: "input", content }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
+	} finally { await closeDurableRuntime(ctx, "pi-config-test"); }
+	assert.equal(requests.length, tasks.length);
+	return requests;
+}
+
+const skillBlocks = (messages: any[]) => JSON.stringify(messages).match(/<skill name=/g)?.length ?? 0;
+const firstUser = (messages: any[]) => messages.find((message) => message.role === "user");
+
+test("a worker offered skill_search gets the one skill its task matches, leading its first user message", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		const [request] = await workerRequests(() => skills, ["skill_search"], ["audit security vulnerabilities in the login handler"]);
+		assert.equal(skillBlocks(request!), 1);
+		const [block, task] = firstUser(request!).content;
+		assert.match(block.text, /^<skill name="security-audit" location="[^"]+">\n[\s\S]*Check every input for injection\.\n<\/skill>$/);
+		assert.equal(task.text, "audit security vulnerabilities in the login handler");
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a worker whose task matches no skill gets no skill block", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		const [request] = await workerRequests(() => skills, ["skill_search"], ["water the garden"]);
+		assert.equal(skillBlocks(request!), 0);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a worker not offered skill_search gets no skill block", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		const [request] = await workerRequests(() => skills, [], ["audit security vulnerabilities in the login handler"]);
+		assert.equal(skillBlocks(request!), 0);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("every request of a worker conversation carries the same skill block, also after the skill index changes", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		let current: readonly SearchableSkill[] = skills;
+		const [first, second] = await workerRequests(() => { const seen = current; current = []; return seen; }, ["skill_search"], ["audit security vulnerabilities in the login handler", "now check the logout handler"]);
+		assert.equal(skillBlocks(first!), 1);
+		assert.equal(skillBlocks(second!), 1);
+		const prefix = (messages: any[]) => JSON.stringify(messages.slice(0, messages.indexOf(firstUser(messages)) + 1));
+		assert.equal(prefix(second!), prefix(first!));
+	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
 });
