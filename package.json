@@ -31,6 +31,6 @@
   "description": "Pi extension: /config toggles skills, extensions, tools and MCP servers; the skill catalog stays out of the model context, with skill_search and conservative autoload. Durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select skill_search too.",
   "dependencies": {
     "@earendil-works/pi-durable": "1.9.0",
-    "@minhtri2710/pi-durable-shared": "^3.1.0"
+    "@minhtri2710/pi-durable-shared": "^3.1.1"
   }
 }
