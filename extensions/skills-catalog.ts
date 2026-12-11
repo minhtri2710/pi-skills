@@ -3,6 +3,9 @@ import type { EditorComponent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, STATE_ENTRY } from "./skills-catalog-core.ts";
 
+/** How long after a reload this instance's worker extension stays registered: a next instance replaces it sooner; none does when the reload disabled the extension. */
+export const RELOAD_GRACE_MS = 5_000;
+
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
 
@@ -215,11 +218,15 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		},
 	});
 
-	// Registered at load, and again by each session start: a shutdown that is no reload withdraws the extension.
+	// Registered at load, and again by each session start: a shutdown that is no reload withdraws the extension. A reload withdraws
+	// it after RELOAD_GRACE_MS, which leaves a next instance's registration in place and removes it when the reload disabled this extension.
 	let unregisterWorkerSkills: (() => void) | undefined;
-	function offerWorkerSkills() { unregisterWorkerSkills ??= registerWorkerSkills(() => skillsIndex); }
+	let withdrawTimer: ReturnType<typeof setTimeout> | undefined;
+	function withdrawWorkerSkills() { clearTimeout(withdrawTimer); withdrawTimer = undefined; unregisterWorkerSkills?.(); unregisterWorkerSkills = undefined; }
+	function offerWorkerSkills() { clearTimeout(withdrawTimer); withdrawTimer = undefined; unregisterWorkerSkills ??= registerWorkerSkills(() => skillsIndex); }
 	offerWorkerSkills();
 	pi.on("session_shutdown", (event) => {
-		if (event.reason !== "reload") { unregisterWorkerSkills?.(); unregisterWorkerSkills = undefined; }
+		if (event.reason !== "reload") withdrawWorkerSkills();
+		else { clearTimeout(withdrawTimer); withdrawTimer = setTimeout(withdrawWorkerSkills, RELOAD_GRACE_MS); withdrawTimer.unref?.(); }
 	});
 }

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import skillsCatalog, { RELOAD_GRACE_MS } from "../extensions/skills-catalog.ts";
 import { registerWorkerSkills, searchSkills, workerSkillsExtension, WORKER_EXTENSION_NAME, type SearchableSkill } from "../extensions/skills-catalog-core.ts";
 
 const REGISTRY = Symbol.for("pi-durable-shared.worker-extensions");
@@ -74,6 +75,33 @@ test("registering offers skill_search to durable workers, keeps other entries, a
 	} finally {
 		if (saved === undefined) delete globals[REGISTRY]; else globals[REGISTRY] = saved;
 		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("after a reload the worker extension is withdrawn unless a next instance registered its own", (t) => {
+	const globals = globalThis as Record<symbol, unknown>;
+	const saved = globals[REGISTRY];
+	globals[REGISTRY] = new Map<string, unknown>();
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const load = () => {
+			const handlers = new Map<string, any>();
+			skillsCatalog({ on: (name: string, handler: any) => handlers.set(name, handler), registerCommand() {}, registerTool() {}, getCommands: () => [], appendEntry() {} } as any);
+			return (reason: string) => handlers.get("session_shutdown")({ type: "session_shutdown", reason });
+		};
+		const registry = globals[REGISTRY] as Map<string, unknown>;
+		const shutdownOld = load();
+		shutdownOld("reload");
+		const shutdownNext = load();
+		const replacement = registry.get(WORKER_EXTENSION_NAME);
+		t.mock.timers.tick(RELOAD_GRACE_MS);
+		assert.equal(registry.get(WORKER_EXTENSION_NAME), replacement, "the old instance's timer leaves the replacement");
+		shutdownNext("reload");
+		assert.equal(registry.has(WORKER_EXTENSION_NAME), true, "the extension stays through the grace");
+		t.mock.timers.tick(RELOAD_GRACE_MS);
+		assert.equal(registry.has(WORKER_EXTENSION_NAME), false, "no instance followed the reload: the extension is withdrawn");
+	} finally {
+		if (saved === undefined) delete globals[REGISTRY]; else globals[REGISTRY] = saved;
 	}
 });
 
