@@ -65,12 +65,15 @@ function serial<T>(key: unknown, task: () => Promise<T>): Promise<T> {
 	return run;
 }
 
+/** The settings.json that declares `item`, as `SettingsManager.create` names it: the key its writes are queued under, whichever manager writes it. */
+const settingsFile = (item: ResourceItem, { cwd, agentDir }: Pick<Where, "cwd" | "agentDir">) => item.metadata.scope === "project" ? join(resolve(cwd), CONFIG_DIR_NAME, "settings.json") : join(resolve(agentDir), "settings.json");
+
 /**
  * Enables or disables one skill or extension the way `pi config` does: a `+path` or `-path` entry in the settings that
  * declare it, top-level or in its package's filter.
  */
 export function toggleResource(settingsManager: SettingsManager, item: ResourceItem, enabled: boolean, where: Pick<Where, "cwd" | "agentDir">) {
-	return serial(settingsManager, () => writeResource(settingsManager, item, enabled, where));
+	return serial(settingsFile(item, where), () => writeResource(settingsManager, item, enabled, where));
 }
 
 async function writeResource(settingsManager: SettingsManager, item: ResourceItem, enabled: boolean, { cwd, agentDir }: Pick<Where, "cwd" | "agentDir">) {
@@ -299,7 +302,7 @@ export default function config(pi: ExtensionAPI) {
 			// A resource toggle is read back from Pi, so a filter Pi ignores shows as such instead of a false "off".
 			const resource = async (item: ResourceItem, enabled: boolean) => {
 				await toggleResource(resources.settingsManager, item, enabled, where);
-				const fresh = await serial(resources.settingsManager, () => loadResources(where));
+				const fresh = await serial(settingsFile(item, where), () => loadResources(where));
 				const actual = fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
 				if (actual !== item.enabled) reload = true;
 				return actual;

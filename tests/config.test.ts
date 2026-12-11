@@ -66,6 +66,24 @@ test("skills and extensions toggle through the settings that declare them, and P
 	}
 });
 
+test("toggles through two settings managers of the same settings file run one after another, so neither is lost", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		await mkdir(join(agentDir, "skills/drafts"), { recursive: true });
+		await writeFile(join(agentDir, "skills/drafts/SKILL.md"), "---\nname: drafts\ndescription: Drafts\n---\nbody");
+		// Each toggle rewrites the same skills list: one that read the file before the other wrote it would drop the other's entry.
+		const [one, two] = await Promise.all([config.loadResources(where), config.loadResources(where)]);
+		await Promise.all([
+			config.toggleResource(one.settingsManager, one.skills.find((item) => item.label === "notes")!, false, where),
+			config.toggleResource(two.settingsManager, two.skills.find((item) => item.label === "drafts")!, false, where),
+		]);
+		const saved = JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8"));
+		assert.deepEqual(saved.skills.sort(), ["-skills/drafts/SKILL.md", "-skills/notes/SKILL.md"]);
+	} finally {
+		await cleanup();
+	}
+});
+
 test("a toggle rereads the settings, keeps plain entries and reports an unreadable file on every toggle", async () => {
 	const { agentDir, where, cleanup } = await fixture();
 	try {
