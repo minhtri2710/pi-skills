@@ -368,6 +368,21 @@ test("a /skill: token inside a slash command's arguments is left untouched", asy
 	}
 });
 
+test("a leading /skill: token is left to Pi without the whitespace before it, and later /skill: tokens still expand", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { handlers } = await indexedSkill(directory);
+		const input = handlers.get("input")![0];
+		const both = await input({ type: "input", text: " /skill:security-audit then /skill:security-audit again", source: "interactive" }, {});
+		assert.equal(both.action, "transform");
+		assert.ok(both.text.startsWith("/skill:security-audit then <skill name=\"security-audit\""), both.text);
+		assert.deepEqual(await input({ type: "input", text: "\n /skill:security-audit now", source: "interactive" }, {}), { action: "transform", text: "/skill:security-audit now" });
+		assert.deepEqual(await input({ type: "input", text: "/skill:security-audit now", source: "interactive" }, {}), { action: "continue" });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("a /skill: token expands from the skills index when Pi has no skill commands", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
 	try {

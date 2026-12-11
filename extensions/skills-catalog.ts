@@ -158,8 +158,11 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	});
 
 	// Pi expands `/skill:name` at the start of a message only; a skill named anywhere else is added here, before Pi reads the text.
+	// A leading `/skill:name` stays Pi's, without the whitespace before it that would stop Pi from seeing it; another slash command's arguments are left as they are.
 	pi.on("input", async (event) => {
-		if (event.text.trimStart().startsWith("/")) return { action: "continue" as const };
+		const input = event.text.trimStart();
+		const leadingSkill = input.startsWith("/skill:");
+		if (input.startsWith("/") && !leadingSkill) return { action: "continue" as const };
 		const skills = new Map(pi.getCommands().filter((command) => command.source === "skill").map((command) => {
 			const name = command.name.slice("skill:".length);
 			return [name, { name, filePath: command.sourceInfo.path }] as const;
@@ -167,7 +170,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		for (const skill of skillsIndex) {
 			if (!skills.has(skill.name)) skills.set(skill.name, { name: skill.name, filePath: skill.filePath });
 		}
-		const text = await expandSkillTokens(event.text, skills);
+		const text = await expandSkillTokens(leadingSkill ? input : event.text, skills) ?? (leadingSkill && input !== event.text ? input : undefined);
 		return text === undefined ? { action: "continue" as const } : { action: "transform" as const, text };
 	});
 
