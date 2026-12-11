@@ -246,7 +246,10 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 				if (sessionId === undefined) return undefined;
 				let block = preloads.get(sessionId);
 				if (block === undefined) {
-					block = await decidePreload(messages, api, context, getSkills());
+					const skills = getSkills();
+					// The main session's skills are not known yet: decided on a later request, not remembered as none.
+					if (skills.length === 0) return undefined;
+					block = await decidePreload(messages, api, context, skills);
 					if (preloads.size >= PRELOAD_MEMO_LIMIT) preloads.delete(preloads.keys().next().value!);
 					preloads.set(sessionId, block);
 				}

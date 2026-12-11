@@ -132,6 +132,18 @@ test("a worker not offered skill_search gets no skill block", async () => {
 	}
 });
 
+test("a worker whose first request comes before the main session's skills are known gets its skill once they are", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		let current: readonly SearchableSkill[] = [];
+		const [first, second] = await workerRequests(() => { const seen = current; current = skills; return seen; }, ["skill_search"], ["audit security vulnerabilities in the login handler", "now check the logout handler"]);
+		assert.equal(skillBlocks(first!), 0);
+		assert.equal(skillBlocks(second!), 1);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("every request of a worker conversation carries the same skill block, also after the skill index changes", async () => {
 	const { directory, skills } = await fixture();
 	try {
