@@ -190,8 +190,10 @@ async function writeMcp(item: McpItem, enabled: boolean) {
 	try {
 		await writeFile(temporary, `${JSON.stringify(document, null, indent)}\n`, { mode: (await stat(file)).mode & 0o777, flag: "wx" });
 		await rename(temporary, file);
-	} finally {
-		await rm(temporary, { force: true });
+	} catch (error) {
+		// The write's own failure is what the user sees; a leftover temporary file that cannot be removed is not.
+		await rm(temporary, { force: true }).catch(() => {});
+		throw error;
 	}
 }
 
