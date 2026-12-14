@@ -27,12 +27,24 @@ async function fixture() {
 test("searchSkills loads the matching skills a model may invoke, and says so when none match", async () => {
 	const { directory, skills } = await fixture();
 	try {
-		const found = await searchSkills("security audit vulnerabilities", skills);
+		const found = await searchSkills(["security audit vulnerabilities"], skills);
 		assert.deepEqual(found.structured.matches.map((match) => match.name), ["security-audit"]);
 		assert.match(found.text, /Check every input for injection/);
-		const none = await searchSkills("completely unrelated gardening", skills);
+		const none = await searchSkills(["completely unrelated gardening"], skills);
 		assert.deepEqual(none.structured, { matches: [] });
 		assert.equal(none.text, "No matching skills found.");
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("searchSkills with several queries returns each query's best match once, at its highest score", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		await writeFile(skills[2].filePath, "Summarise merged changes.\n");
+		const found = await searchSkills(["security audit", "release notes", "audit vulnerabilities"], skills);
+		assert.deepEqual(found.structured.matches.map(({ name, score }) => ({ name, score })), [{ name: "security-audit", score: 6 }, { name: "release-notes", score: 6 }]);
+		assert.match(found.text, /Check every input for injection[\s\S]*Summarise merged changes/);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
@@ -52,9 +64,9 @@ test("registering offers skill_search to durable workers, keeps other entries, a
 		const extension = registry.get(WORKER_EXTENSION_NAME);
 		const tool = extension.tools.find((item: any) => item.name === "skill_search");
 		assert.equal(tool.replay, "safe");
-		assert.equal((await tool.execute({ query: "security audit" })).structuredOutput.matches.length, 0);
+		assert.equal((await tool.execute({ queries: ["security audit"] })).structuredOutput.matches.length, 0);
 		current = skills;
-		const result = await tool.execute({ query: "security audit" });
+		const result = await tool.execute({ queries: ["security audit"] });
 		assert.equal(result.structuredOutput.matches[0].name, "security-audit");
 		assert.equal(result.output[0].type, "text");
 		const section = extension.sections.find((item: any) => item.key === "skill_search");

@@ -22,7 +22,7 @@ pi --extension /path/to/pi-config
   - Tools: this session only, kept on resume. Other extensions can change tools too, so this is not a permission.
   - MCP: sets `enabled` in `~/.pi/agent/mcp.json` or, in a trusted project, `.pi/mcp.json`. ON means enabled, not connected.
 - Run `/skills on` or `/skills off` to show or hide the skill catalog metadata in the model context.
-- When the catalog is hidden, Pi can call `skill_search` to match installed skill names and descriptions and load `SKILL.md` content. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
+- When the catalog is hidden, Pi can call `skill_search` with `queries`, a list of phrasings or skill names, to match installed skill names and descriptions and load `SKILL.md` content. Each query is ranked on its own and the results merge rank by rank, so every query keeps its best match; a skill several queries match appears once. Each match returns its name, description and `filePath`; a caller that gets only the structured matches (as from code mode) reads the chosen skill's `filePath`. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
 
 A `/skill:name` written after ordinary text is expanded as if it began the message, but a message that starts with `/` is left to Pi: no `/skill:` mention in it is expanded.
 

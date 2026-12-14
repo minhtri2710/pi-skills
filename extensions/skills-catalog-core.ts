@@ -130,10 +130,28 @@ const NO_MATCH = "No matching skills found.";
 export type SearchableSkill = { name: string; description: string; filePath: string; disableModelInvocation?: boolean };
 export type SkillMatches = { matches: { name: string; description: string; filePath: string; score: number }[] };
 
-/** The one skill_search implementation, for the main agent's tool and the durable workers' tool: the best matches among the skills a model may invoke, their SKILL.md loaded within 24000 characters in all. */
-export async function searchSkills(query: string, skills: readonly SearchableSkill[]): Promise<{ text: string; structured: SkillMatches }> {
+/**
+ * Each query's matches ranked on their own, then taken rank by rank across the queries: a skill matching many words of one query
+ * cannot push out the best match of another. A skill several queries match appears once, with its highest score.
+ */
+function mergeMatches<T extends SkillInfo>(queries: readonly string[], skills: readonly T[]) {
+	const rankings = queries.map((query) => matchSkills(query, skills));
+	const merged = new Map<string, ReturnType<typeof matchSkills<T>>[number]>();
+	for (let rank = 0; rank < Math.max(0, ...rankings.map((ranking) => ranking.length)); rank++) {
+		for (const ranking of rankings) {
+			const match = ranking[rank];
+			if (!match) continue;
+			// A later set keeps the skill's first position, only raising its score.
+			if (match.score > (merged.get(match.skill.name)?.score ?? 0)) merged.set(match.skill.name, match);
+		}
+	}
+	return [...merged.values()];
+}
+
+/** The one skill_search implementation, for the main agent's tool and the durable workers' tool: the best matches of every query among the skills a model may invoke, their SKILL.md loaded within 24000 characters in all. */
+export async function searchSkills(queries: readonly string[], skills: readonly SearchableSkill[]): Promise<{ text: string; structured: SkillMatches }> {
 	const none = { text: NO_MATCH, structured: { matches: [] } };
-	const matches = matchSkills(query, skills.filter((skill) => !skill.disableModelInvocation)).slice(0, MAX_RESULTS);
+	const matches = mergeMatches(queries, skills.filter((skill) => !skill.disableModelInvocation)).slice(0, MAX_RESULTS);
 	let remaining = 24_000;
 	const blocks: string[] = [];
 	const loaded: typeof matches = [];
@@ -159,8 +177,8 @@ export async function searchSkills(query: string, skills: readonly SearchableSki
 /** The custom message type of an autoloaded skill, and the hint a prompt without the skill catalog gets about skill_search. */
 export const SKILL_AUTOLOAD = "skill-autoload";
 export const SKILL_SEARCH_HINT = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill.";
-export const SKILL_SEARCH_DESCRIPTION = "Search installed skill names and descriptions, then load matching SKILL.md instructions on demand. Use when a task needs specialized workflow guidance.";
-export const skillSearchParameters = Type.Object({ query: Type.String({ description: "Task or capability to find a matching skill for" }) });
+export const SKILL_SEARCH_DESCRIPTION = "Search installed skills by name and description and load the matches' SKILL.md. Put every phrasing or skill name in one call's queries. Each match already has name, description and filePath: never search again by name. When a result carries no SKILL.md text (structured output), read the chosen skill's filePath.";
+export const skillSearchParameters = Type.Object({ queries: Type.Array(Type.String(), { minItems: 1, description: "All phrasings and skill names to search for, each matched on its own" }) });
 
 export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
 const HINT_SECTION = "skill_search";
@@ -229,7 +247,7 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 		parameters: skillSearchParameters,
 		replay: "safe",
 		async execute(args) {
-			const { text, structured } = await searchSkills(args.query, getSkills());
+			const { text, structured } = await searchSkills(args.queries, getSkills());
 			return { output: [{ type: "text" as const, text }], structuredOutput: structured };
 		},
 	}) as ToolRegistration;

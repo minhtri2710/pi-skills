@@ -212,8 +212,8 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 				score: Type.Number(),
 			})),
 		}),
-		async execute(_toolCallId, { query }) {
-			const { text, structured } = await searchSkills(query, skillsIndex);
+		async execute(_toolCallId, { queries }) {
+			const { text, structured } = await searchSkills(queries, skillsIndex);
 			return { content: [{ type: "text", text }], details: structured, structuredContent: structured };
 		},
 	});

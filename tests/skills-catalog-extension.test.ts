@@ -117,7 +117,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		assert.equal(liveEditor.getText(), "review this  /skill:security-audit next");
 
 		assert.equal(registrations.commands.has("skills"), true);
-		const result = await registrations.tools.get("skill_search").execute("call", { query: "audit security vulnerabilities" });
+		const result = await registrations.tools.get("skill_search").execute("call", { queries: ["audit security vulnerabilities"] });
 		assert.match(result.content[0].text, /# Security audit/);
 		assert.equal(result.details.matches[0].name, "security-audit");
 		// details.matches lists only skills actually loaded within the 24,000-char budget.
@@ -134,7 +134,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 				sections: {},
 			},
 		}, ctx);
-		const budgeted = await registrations.tools.get("skill_search").execute("call", { query: "audit security" });
+		const budgeted = await registrations.tools.get("skill_search").execute("call", { queries: ["audit security"] });
 		const budgetText = budgeted.content[0].text;
 		assert.deepEqual(budgeted.details.matches.map((m: any) => m.name), ["alpha-audit", "beta-audit"]);
 		assert.ok(budgetText.length <= 24_000);
@@ -143,7 +143,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 
 		const manualOnly = { name: "manual-only", description: "Manual only security instruction", filePath, disableModelInvocation: true };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary prompt", systemPromptOptions: { skills: [manualOnly], sections: {} } }, ctx);
-		const manualSearch = await registrations.tools.get("skill_search").execute("call", { query: "manual only security" });
+		const manualSearch = await registrations.tools.get("skill_search").execute("call", { queries: ["manual only security"] });
 		assert.equal(manualSearch.details.matches.length, 0);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
@@ -399,7 +399,7 @@ test("skill_search returns its matches as structuredContent", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
 	try {
 		const { registrations } = await indexedSkill(directory);
-		const result = await registrations.tools.get("skill_search").execute("id", { query: "security audit" });
+		const result = await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] });
 		assert.equal(result.structuredContent.matches.length, 1);
 		assert.equal(result.structuredContent.matches[0].name, "security-audit");
 	} finally {
@@ -415,7 +415,7 @@ test("a before_agent_start with no skills empties the index, so skill_search fin
 			{ type: "before_agent_start", prompt: "hello", messageType: "user", systemPromptOptions: { sections: {}, skills: [] } },
 			{ sessionManager: { getBranch: () => [] } },
 		);
-		const result = await registrations.tools.get("skill_search").execute("id", { query: "security audit" });
+		const result = await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] });
 		assert.equal(result.structuredContent.matches.length, 0);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
