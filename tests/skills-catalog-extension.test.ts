@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
@@ -393,6 +393,45 @@ test("a /skill: token expands from the skills index when Pi has no skill command
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
+});
+
+test("skill pages round-trip in Code Mode; only listed, enabled Markdown can be opened", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-refs-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const filePath = join(dir, "SKILL.md"), refs = join(dir, "references");
+	const body = "abcd𐀀".repeat(8200), reference = "references/node/use.md";
+	await mkdir(join(refs, "node"), { recursive: true });
+	await writeFile(filePath, "---\nname: example\n---\n" + body);
+	await writeFile(join(dir, reference), "Reference body");
+	await writeFile(join(dir, "private.md"), "Private");
+	await symlink(join(dir, "private.md"), join(refs, "linked.md"));
+	await symlink(dir, join(refs, "loop"));
+	const { pi, registrations, handlers } = createFakePi();
+	skillsCatalog(pi);
+	const context = { sessionManager: { getBranch: () => [] } };
+	const skills = [{ name: "example", filePath, description: "Demo" }, { name: "hidden", filePath, description: "Blocked", disableModelInvocation: true }];
+	await handlers.get("before_agent_start")![0]({ systemPromptOptions: { skills, sections: {} } }, context);
+	const call = (args: object) => registrations.tools.get("skill_search").execute("id", args);
+	const first = await call({ queries: ["example"] });
+	assert.deepEqual(first.details.skillReads, [{ name: "example" }]);
+	let part = first.structuredContent.matches[0], full = part.content;
+	assert.deepEqual(part.references, [reference]);
+	assert.ok(part.nextOffset && first.content[0].text.length <= 24_000);
+	while (part.nextOffset) {
+		assert.equal(part.nextOffset, full.length);
+		part = (await call({ skill: "example", offset: part.nextOffset })).structuredContent.matches[0];
+		assert.ok(part.content && !/^[\udc00-\udfff]/.test(part.content));
+		full += part.content;
+	}
+	assert.equal(full, body);
+	const read = await call({ skill: "example", reference });
+	assert.equal(read.structuredContent.matches[0].content, "Reference body");
+	assert.deepEqual(read.details.skillReads, [{ name: "example", reference }]);
+	for (const path of ["references/../private.md", "references/linked.md", "references/loop/private.md", filePath]) {
+		await assert.rejects(call({ skill: "example", reference: path }), /Unknown skill reference/);
+	}
+	await assert.rejects(call({ skill: "hidden", reference }), /Unknown or ambiguous/);
+	await assert.rejects(call({ skill: "example", offset: body.length + 1 }), /Invalid skill offset/);
 });
 
 test("skill_search returns its matches as structuredContent", async () => {

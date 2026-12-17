@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { Type } from "typebox";
 import { defineExtension, defineTool, GenerationTask, hook, ProviderDoc, UserEntry, type Extension, type GenerationHooks, type HookApi, type ToolRegistration } from "@earendil-works/pi-durable";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -100,19 +100,17 @@ const TRUNCATED = "\n[Skill content truncated.]";
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const skillBlock = (skill: SkillRef, body: string) => `<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${dirname(skill.filePath)}.\n\n${body}\n</skill>`;
 
-/** What a skill block adds around its body, truncation note included: a caller's budget for the whole block less this is the body's room. */
-export const skillOverhead = (skill: SkillRef) => skillBlock(skill, TRUNCATED).length;
-
 export async function loadSkill(skill: SkillRef, maxChars = 24_000) {
 	const body = stripFrontmatter(await readFile(skill.filePath, "utf8"));
-	return skillBlock(skill, body.length > maxChars ? body.slice(0, maxChars) + TRUNCATED : body);
+	const { content, nextOffset } = page(body, 0, maxChars);
+	return skillBlock(skill, content + (nextOffset === undefined ? "" : TRUNCATED + "\nContinue: skill_search " + JSON.stringify({ skill: skill.name, offset: nextOffset })));
 }
 
 /**
  * Pi expands `/skill:name` only at the start of a message. For each token after the first message character that names a known skill, this inserts
  * that skill's block at the token. undefined: nothing to add.
  */
-export async function expandSkillTokens(text: string, skills: ReadonlyMap<string, SkillRef>) {
+export async function expandSkillTokens(text: string, skills: ReadonlyMap<string, SkillRef>, loaded?: Set<string>) {
 	const names = new Set([...text.matchAll(SKILL_TOKEN)].filter((match) => (match.index ?? 0) > 0).map((match) => match[1]));
 	const blocks = new Map<string, string>();
 	await Promise.all([...names].map(async (name) => {
@@ -121,6 +119,7 @@ export async function expandSkillTokens(text: string, skills: ReadonlyMap<string
 		try { blocks.set(name, await loadSkill(skill, Infinity)); } catch { return; }
 	}));
 	if (!blocks.size) return undefined;
+	for (const name of blocks.keys()) loaded?.add(name);
 	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 ? token : blocks.get(name) ?? token);
 }
 
@@ -128,7 +127,6 @@ const MAX_RESULTS = 8;
 const SEPARATOR = "\n\n";
 const NO_MATCH = "No matching skills found.";
 export type SearchableSkill = { name: string; description: string; filePath: string; disableModelInvocation?: boolean };
-export type SkillMatches = { matches: { name: string; description: string; filePath: string; score: number }[] };
 
 /**
  * Each query's matches ranked on their own, then taken rank by rank across the queries: a skill matching many words of one query
@@ -148,37 +146,93 @@ function mergeMatches<T extends SkillInfo>(queries: readonly string[], skills: r
 	return [...merged.values()];
 }
 
-/** The one skill_search implementation, for the main agent's tool and the durable workers' tool: the best matches of every query among the skills a model may invoke, their SKILL.md loaded within 24000 characters in all. */
-export async function searchSkills(queries: readonly string[], skills: readonly SearchableSkill[]): Promise<{ text: string; structured: SkillMatches }> {
-	const none = { text: NO_MATCH, structured: { matches: [] } };
-	const matches = mergeMatches(queries, skills.filter((skill) => !skill.disableModelInvocation)).slice(0, MAX_RESULTS);
-	let remaining = 24_000;
-	const blocks: string[] = [];
-	const loaded: typeof matches = [];
-	for (const entry of matches) {
-		if (remaining <= 0) break;
-		const room = remaining - skillOverhead(entry.skill);
-		if (room <= 0) break;
-		let block;
-		try {
-			block = await loadSkill(entry.skill, room);
-		} catch {
-			continue;
+export const skillSearchParameters = Type.Object({
+	queries: Type.Optional(Type.Array(Type.String(), { minItems: 1 })),
+	skill: Type.Optional(Type.String({ minLength: 1 })),
+	reference: Type.Optional(Type.String({ minLength: 1 })),
+	offset: Type.Optional(Type.Integer({ minimum: 0 })),
+}, { additionalProperties: false });
+export const skillSearchOutput = Type.Object({ matches: Type.Array(Type.Object({
+	name: Type.String(), description: Type.String(), filePath: Type.String(), score: Type.Number(), content: Type.String(),
+	references: Type.Optional(Type.Array(Type.String())), reference: Type.Optional(Type.String()), nextOffset: Type.Optional(Type.Integer()),
+})) });
+
+/** Only regular Markdown under this package's references tree. Never descend into a link or another skill. */
+async function references(skill: SkillRef) {
+	const paths = new Map<string, string>();
+	if (basename(skill.filePath) !== "SKILL.md") return paths;
+	const root = dirname(await realpath(skill.filePath));
+	async function walk(dir: string) {
+		const folder = join(root, dir);
+		if (!(await lstat(folder).catch(() => undefined))?.isDirectory()) return;
+		const files = await readdir(folder, { withFileTypes: true });
+		if (files.some(item => item.name.toLowerCase() === "skill.md")) return;
+		for (const item of files) {
+			if (item.name.startsWith(".") || /[\x00-\x1f\x7f\\]/.test(item.name)) continue;
+			const file = dir + "/" + item.name;
+			if (item.isDirectory()) await walk(file);
+			else if (item.isFile() && /\.md$/i.test(item.name)) paths.set(file, join(root, file));
 		}
-		remaining -= block.length + SEPARATOR.length;
-		blocks.push(block);
-		loaded.push(entry);
-		if (block.endsWith("[Skill content truncated.]\n</skill>")) break;
 	}
-	if (blocks.length === 0) return none;
-	return { text: blocks.join(SEPARATOR), structured: { matches: loaded.map(({ skill, score }) => ({ name: skill.name, description: skill.description, filePath: skill.filePath, score })) } };
+	await walk("references");
+	return paths;
+}
+
+function page(body: string, offset: number, room: number) {
+	if (!Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && offset >= body.length) || /[\udc00-\udfff]/.test(body.charAt(offset))) throw new Error("Invalid skill offset");
+	let end = Math.min(body.length, offset + room);
+	if (end < body.length && /[\udc00-\udfff]/.test(body.charAt(end))) end--;
+	return { content: body.slice(offset, end), ...(end < body.length ? { nextOffset: end } : {}) };
+}
+
+/** The exact-page and ranked paths share one content budget and the same read evidence on both hosts. */
+export async function searchSkills(params: Type.Static<typeof skillSearchParameters>, skills: readonly SearchableSkill[]) {
+	const visible = skills.filter(skill => !skill.disableModelInvocation);
+	const exact = params.skill ? params : undefined;
+	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact) throw new Error("Use queries or an exact skill with optional reference and offset");
+	const ranked = params.queries ? mergeMatches(params.queries, visible).slice(0, MAX_RESULTS)
+		: visible.filter(s => s.name === params.skill).map(skill => ({ skill, score: 0 }));
+	if (exact && ranked.length !== 1) throw new Error("Unknown or ambiguous skill");
+	const matches: Type.Static<typeof skillSearchOutput>["matches"] = [];
+	const blocks: string[] = [];
+	let remaining = 24_000;
+	for (const { skill, score } of ranked) {
+		const { name, description, filePath } = skill;
+		const reference = exact?.reference, offset = exact?.offset ?? 0;
+		const paths = offset && !reference ? new Map<string, string>() : await references(skill).catch(error => { if (exact) throw error; return new Map<string, string>(); });
+		const path = reference === undefined ? filePath : paths.get(reference);
+		if (!path) throw new Error("Unknown skill reference. Use an exact listed path.");
+		let body: string;
+		try {
+			if (reference && await realpath(path) !== path) throw new Error("Invalid skill reference");
+			body = await readFile(path, "utf8");
+			if (!reference) body = stripFrontmatter(body);
+		} catch (error) { if (exact) throw error; continue; }
+		const refs = offset || reference ? [] : [...paths.keys()].sort();
+		const inventory = refs.length ? "\nReferences: " + refs.join(", ") : "";
+		const ref = { name, filePath: path };
+		const continuation = (next: number) => TRUNCATED + "\nContinue: skill_search " + JSON.stringify({ skill: name, reference, offset: next });
+		const room = remaining - skillBlock(ref, inventory + continuation(body.length)).length;
+		if (room < 2) {
+			if (!blocks.length) throw new Error("Skill reference index exceeds the response budget");
+			break;
+		}
+		const part = page(body, offset, room);
+		const block = skillBlock(ref, part.content + inventory + (part.nextOffset ? continuation(part.nextOffset) : ""));
+		blocks.push(block);
+		matches.push({ name, description, filePath: path, score, ...part, ...(reference ? { reference } : {}), ...(refs.length ? { references: refs } : {}) });
+		remaining -= block.length + SEPARATOR.length;
+		if (part.nextOffset) break;
+	}
+	const metadata = matches.map(({ name, description, filePath, score }) => ({ name, description, filePath, score }));
+	const skillReads = matches.map(({ name, reference }): { name: string } | { name: string; reference: string } => reference ? { name, reference } : { name });
+	return { text: blocks.join(SEPARATOR) || NO_MATCH, structured: { matches }, details: { matches: metadata, skillReads } };
 }
 
 /** The custom message type of an autoloaded skill, and the hint a prompt without the skill catalog gets about skill_search. */
 export const SKILL_AUTOLOAD = "skill-autoload";
 export const SKILL_SEARCH_HINT = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill.";
-export const SKILL_SEARCH_DESCRIPTION = "Search installed skills by name and description and load the matches' SKILL.md. Put every phrasing or skill name in one call's queries. Each match already has name, description and filePath: never search again by name. When a result carries no SKILL.md text (structured output), read the chosen skill's filePath.";
-export const skillSearchParameters = Type.Object({ queries: Type.Array(Type.String(), { minItems: 1, description: "All phrasings and skill names to search for, each matched on its own" }) });
+export const SKILL_SEARCH_DESCRIPTION = "Search and load skills with queries. Matches include content and references. Read one with skill (exact name), optional reference (listed path) and offset (nextOffset to continue).";
 
 export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
 const HINT_SECTION = "skill_search";
@@ -245,10 +299,11 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 		name: "skill_search",
 		description: SKILL_SEARCH_DESCRIPTION,
 		parameters: skillSearchParameters,
+		structuredOutputSchema: skillSearchOutput,
 		replay: "safe",
 		async execute(args) {
-			const { text, structured } = await searchSkills(args.queries, getSkills());
-			return { output: [{ type: "text" as const, text }], structuredOutput: structured };
+			const { text, structured, details } = await searchSkills(args, getSkills());
+			return { output: [{ type: "text" as const, text }], structuredOutput: structured, details };
 		},
 	}) as ToolRegistration;
 	return defineExtension({

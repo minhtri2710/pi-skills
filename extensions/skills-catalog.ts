@@ -1,7 +1,6 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, STATE_ENTRY } from "./skills-catalog-core.ts";
+import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
 
 /** How long after a reload this instance's worker extension stays registered: a next instance replaces it sooner; none does when the reload disabled the extension. */
 export const RELOAD_GRACE_MS = 5_000;
@@ -173,7 +172,11 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		for (const skill of skillsIndex) {
 			if (!skills.has(skill.name)) skills.set(skill.name, { name: skill.name, filePath: skill.filePath });
 		}
-		const text = await expandSkillTokens(leadingSkill ? input : event.text, skills) ?? (leadingSkill && input !== event.text ? input : undefined);
+		const names = new Set<string>();
+		const leading = /^\/skill:([^\s]+)/.exec(input)?.[1];
+		if (leading && skills.has(leading)) names.add(leading);
+		const text = await expandSkillTokens(leadingSkill ? input : event.text, skills, names) ?? (leadingSkill && input !== event.text ? input : undefined);
+		if (names.size) pi.appendEntry("skill-invocation", { names: [...names] });
 		return text === undefined ? { action: "continue" as const } : { action: "transform" as const, text };
 	});
 
@@ -204,17 +207,10 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		description: SKILL_SEARCH_DESCRIPTION,
 		annotations: { readOnlyHint: true },
 		parameters: skillSearchParameters,
-		outputSchema: Type.Object({
-			matches: Type.Array(Type.Object({
-				name: Type.String(),
-				description: Type.String(),
-				filePath: Type.String(),
-				score: Type.Number(),
-			})),
-		}),
-		async execute(_toolCallId, { queries }) {
-			const { text, structured } = await searchSkills(queries, skillsIndex);
-			return { content: [{ type: "text", text }], details: structured, structuredContent: structured };
+		outputSchema: skillSearchOutput,
+		async execute(_toolCallId, params) {
+			const { text, structured, details } = await searchSkills(params, skillsIndex);
+			return { content: [{ type: "text", text }], details, structuredContent: structured };
 		},
 	});
 
