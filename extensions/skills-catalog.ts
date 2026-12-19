@@ -114,6 +114,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
+		skillsIndex = [];
 		offerWorkerSkills();
 		restoreState(ctx);
 		if (autocompleteEditorInstalled) return;

@@ -460,3 +460,16 @@ test("a before_agent_start with no skills empties the index, so skill_search fin
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("session_start clears skillsIndex from the previous session", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-reset-"));
+	try {
+		const { handlers, registrations } = await indexedSkill(directory);
+		assert.equal((await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] })).structuredContent.matches.length, 1);
+		await handlers.get("session_start")![0]({ type: "session_start", reason: "new" }, { mode: "rpc", sessionManager: { getBranch: () => [] } });
+		assert.equal((await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] })).structuredContent.matches.length, 0);
+		assert.deepEqual(await handlers.get("input")![0]({ type: "input", text: "please run /skill:security-audit now", source: "interactive" }, {}), { action: "continue" });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

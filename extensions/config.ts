@@ -1,6 +1,6 @@
 import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager, type ExtensionAPI, type PackageSource, type PathMetadata, type ResolvedResource } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
-import { Key, matchesKey, SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Key, matchesKey, SettingsList, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, normalize, relative, resolve } from "node:path";
@@ -125,6 +125,8 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 	failed();
 }
 
+const sanitizeText = (text: string) => stripTerminalSequences(text).replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\p{Cf}]/gu, "");
+
 // A parse error can quote a credential from the file, so only the file is named.
 type McpServer = { enabled?: boolean; url?: string; command?: string; args?: unknown; type?: string };
 function parseMcp(file: string, text: string): { mcpServers?: Record<string, McpServer | undefined> } {
@@ -133,6 +135,13 @@ function parseMcp(file: string, text: string): { mcpServers?: Record<string, Mcp
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not valid JSON`);
 	const doc = parsed as { mcpServers?: unknown };
 	if (doc.mcpServers !== undefined && (!doc.mcpServers || typeof doc.mcpServers !== "object" || Array.isArray(doc.mcpServers))) throw new Error(`${file} is not valid JSON`);
+	if (doc.mcpServers) {
+		for (const server of Object.values(doc.mcpServers as Record<string, unknown>)) {
+			if (!server || typeof server !== "object" || Array.isArray(server)) continue;
+			const enabled = (server as { enabled?: unknown }).enabled;
+			if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`${file} has an invalid enabled value (must be boolean)`);
+		}
+	}
 	return doc as { mcpServers?: Record<string, McpServer | undefined> };
 }
 
@@ -162,7 +171,7 @@ export async function loadMcp(where: Where) {
 			}
 			const shownTarget = target || inherited.get(name)?.target || "";
 			const scopeLabel = fileIndex === 0 ? "user" : isOverride && inherited.has(name) ? "project override" : "project";
-			items.push({ type: "mcp", file, name, label: name, enabled, description: `${shownTarget ? `${shownTarget} ` : ""}(${scopeLabel})` });
+			items.push({ type: "mcp", file, name, label: sanitizeText(name), enabled, description: sanitizeText(`${shownTarget ? `${shownTarget} ` : ""}(${scopeLabel})`) });
 		}
 	}
 	return items;
@@ -238,7 +247,7 @@ export class ConfigView {
 
 	build() {
 		const tab = this.tabs[this.index];
-		const items = tab.items.map((item, position) => ({ id: String(position), label: item.label, description: item.description || undefined, currentValue: item.enabled ? "on" : "off", values: ["on", "off"] }));
+		const items = tab.items.map((item, position) => ({ id: String(position), label: sanitizeText(item.label), description: item.description ? sanitizeText(item.description) : undefined, currentValue: item.enabled ? "on" : "off", values: ["on", "off"] }));
 		return this.list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(), (id, value) => this.change(tab, id, value), () => this.done(), { enableSearch: true });
 	}
 
@@ -301,10 +310,12 @@ export default function config(pi: ExtensionAPI) {
 			}
 			const [resources, servers] = loaded;
 			let reload = false;
-			// A resource toggle is read back from Pi, so a filter Pi ignores shows as such instead of a false "off".
+			// A resource toggle is read back from Pi in the same queue turn, so a filter Pi ignores shows as such instead of a false "off".
 			const resource = async (item: ResourceItem, enabled: boolean) => {
-				await toggleResource(resources.settingsManager, item, enabled, where);
-				const fresh = await serial(settingsFile(item, where), () => loadResources(where));
+				const fresh = await serial(settingsFile(item, where), async () => {
+					await writeResource(resources.settingsManager, item, enabled, where);
+					return loadResources(where);
+				});
 				const actual = fresh[item.type].find((other) => other.path === item.path)?.enabled ?? enabled;
 				if (actual !== item.enabled) reload = true;
 				return actual;
@@ -323,7 +334,13 @@ export default function config(pi: ExtensionAPI) {
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;
-			await ctx.waitForIdle();
+			const busy = typeof ctx.isIdle === "function" && !ctx.isIdle();
+			if (busy) ctx.ui.setStatus?.("pi-config", "Waiting for current turn to finish before reloading...");
+			try {
+				await ctx.waitForIdle();
+			} finally {
+				if (busy) ctx.ui.setStatus?.("pi-config", undefined);
+			}
 			await ctx.reload();
 		},
 	});

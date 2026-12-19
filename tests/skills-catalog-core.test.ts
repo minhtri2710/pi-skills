@@ -95,13 +95,36 @@ test("an empty frontmatter keeps the body, even one that holds a horizontal rule
 	assert.equal(stripFrontmatter("---\nname: x\n---\nBody\n---\nrule"), "Body\n---\nrule");
 });
 
-test("a skill name and path are escaped in the block's attributes", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "pi-skills-test-"));
+test("a skill name and path are escaped in the block's attributes and body directory line", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-test-<x>&\"-"));
 	try {
 		const filePath = join(directory, "a\"b<c.md");
 		await writeFile(filePath, "body", "utf8");
 		const loaded = await loadSkill({ name: 'x" evil="1', filePath });
-		assert.match(loaded, /^<skill name="x&quot; evil=&quot;1" location="[^"]*a&quot;b&lt;c\.md">/);
+		assert.match(loaded, /^<skill name="x&quot; evil=&quot;1" location="[^"]*pi-skills-test-&lt;x&gt;&amp;&quot;-[^"]*a&quot;b&lt;c\.md">/);
+		assert.ok(loaded.includes(`References are relative to ${directory.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}.`));
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("expandSkillTokens skips /skill:name inside fenced code blocks", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fence-"));
+	try {
+		const filePath = join(directory, "SKILL.md");
+		await writeFile(filePath, "---\nname: audit\n---\nAudit steps", "utf8");
+		const skills = new Map([["audit", { name: "audit", filePath }]]);
+		assert.equal(await expandSkillTokens("example:\n```\n/skill:audit\n```", skills), undefined);
+		assert.equal(await expandSkillTokens("example:\n```md\nrun /skill:audit\n```", skills), undefined);
+		assert.equal(await expandSkillTokens("example:\n~~~~\n/skill:audit\n~~~~", skills), undefined);
+		assert.equal(await expandSkillTokens("example:\n```\n/skill:audit\n", skills), undefined);
+		assert.equal(await expandSkillTokens("example:\n````\n```\n/skill:audit\n```\n````", skills), undefined);
+		const loaded = new Set<string>();
+		const mixed = await expandSkillTokens("before /skill:audit\n```\n/skill:audit\n```\nafter /skill:audit", skills, loaded);
+		assert.ok(mixed);
+		assert.deepEqual([...loaded], ["audit"]);
+		assert.equal(mixed.split("Audit steps").length, 3);
+		assert.ok(mixed.includes("```\n/skill:audit\n```"));
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}

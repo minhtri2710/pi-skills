@@ -388,3 +388,122 @@ test("toggleResource disables a builtin extension by its builtin: path", async (
 		await cleanup();
 	}
 });
+
+test("/config runs toggleResource write and follow-up loadResources in one serial queue turn", async () => {
+	const { where, cleanup } = await fixture();
+	const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		await mkdir(join(where.agentDir, "skills/drafts"), { recursive: true });
+		await writeFile(join(where.agentDir, "skills/drafts/SKILL.md"), "---\nname: drafts\ndescription: Drafts\n---\nbody");
+		const { DefaultPackageManager } = await import("@earendil-works/pi-coding-agent");
+		const origResolve = DefaultPackageManager.prototype.resolve;
+		const snapshots: string[][] = [];
+		let resolveCalls = 0;
+		DefaultPackageManager.prototype.resolve = async function (...args: Parameters<typeof origResolve>) {
+			resolveCalls++;
+			if (resolveCalls > 1) {
+				const raw = JSON.parse(await readFile(join(where.agentDir, "settings.json"), "utf8"));
+				snapshots.push([...(raw.skills ?? [])]);
+			}
+			return origResolve.apply(this, args);
+		};
+		try {
+			const handlers: Record<string, any> = {};
+			config.default({ registerCommand: (name: string, command: any) => { handlers[name] = command; }, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {} } as any);
+			process.env.PI_CODING_AGENT_DIR = where.agentDir;
+			const ctx: any = {
+				mode: "tui", cwd: where.cwd, isProjectTrusted: () => false,
+				waitForIdle: async () => {}, reload: async () => {},
+				ui: {
+					notify: () => {},
+					custom: async (factory: any) => {
+						const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text }, {}, () => {});
+						const skillsTab = view.tabs[0];
+						const draftsIdx = String(skillsTab.items.findIndex((i: any) => i.label === "drafts"));
+						const notesIdx = String(skillsTab.items.findIndex((i: any) => i.label === "notes"));
+						view.change(skillsTab, draftsIdx, "off");
+						view.change(skillsTab, notesIdx, "off");
+						await Promise.all(view.saving);
+					},
+				},
+			};
+			await handlers.config.handler("", ctx);
+			assert.equal(snapshots.length, 2);
+			assert.deepEqual(snapshots[0], ["-skills/drafts/SKILL.md"]);
+			assert.deepEqual(snapshots[1], ["-skills/drafts/SKILL.md", "-skills/notes/SKILL.md"]);
+		} finally {
+			DefaultPackageManager.prototype.resolve = origResolve;
+		}
+	} finally {
+		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+		await cleanup();
+	}
+});
+
+test("parseMcp rejects non-boolean enabled without leaking secrets, and loadMcp/ConfigView sanitize escape chars", async () => {
+	const { agentDir, where, cleanup } = await fixture();
+	try {
+		const file = join(agentDir, "mcp.json");
+		for (const badEnabled of ["false", 0, null]) {
+			await writeFile(file, JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp", enabled: badEnabled, headers: { Authorization: "Bearer super-secret" } } } }));
+			await assert.rejects(config.loadMcp(where), (error: Error) => /boolean/i.test(error.message) && !error.message.includes("super-secret"));
+		}
+		const rawName = "srv\u001b]0;pwn\u0007\u001b[31m\u202e";
+		await writeFile(file, JSON.stringify({ mcpServers: { [rawName]: { url: "https://example.com/\n\u001b[32m\u200bmcp", enabled: true } } }));
+		const servers = await config.loadMcp(where);
+		assert.equal(servers.length, 1);
+		assert.equal(servers[0].name, rawName);
+		assert.equal(servers[0].label, "srv");
+		assert.doesNotMatch(servers[0].description, /[\u0000-\u001f\u007f-\u009f\p{Cf}]/u);
+		await config.toggleMcp(servers[0], false);
+		assert.equal(JSON.parse(await readFile(file, "utf8")).mcpServers[rawName].enabled, false);
+		const view = new config.ConfigView([{ title: "T", items: [{ label: "a\u001b[31mb\u202e", description: "c\nd\u001b]0;x\u0007", enabled: true }], toggle() {}, hint: "", empty: "" }], { requestRender() {}, done() {}, notify() {} });
+		const rendered = view.render(80).join("\n");
+		assert.match(rendered, /ab/);
+		assert.doesNotMatch(rendered, /\u001b\]0;x|\u202e|c\nd/);
+	} finally {
+		await cleanup();
+	}
+});
+
+test("/config shows and clears a status before waitForIdle when mid-turn", async () => {
+	const { where, cleanup } = await fixture();
+	const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		const events: string[] = [];
+		const handlers: Record<string, any> = {};
+		config.default({ registerCommand: (name: string, command: any) => { handlers[name] = command; }, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {} } as any);
+		process.env.PI_CODING_AGENT_DIR = where.agentDir;
+		const makeCtx = (idle: boolean) => ({
+			mode: "tui", cwd: where.cwd, isProjectTrusted: () => false,
+			isIdle: () => idle,
+			waitForIdle: async () => { events.push("waitForIdle"); },
+			reload: async () => { events.push("reload"); },
+			ui: {
+				notify: () => {},
+				setStatus: (key: string, text?: string) => { events.push(`status:${key}:${text ?? "CLEAR"}`); },
+				custom: async (factory: any) => {
+					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text }, {}, () => {});
+					view.handleInput(" ");
+					await Promise.all(view.saving);
+				},
+			},
+		});
+		await handlers.config.handler("", makeCtx(false));
+		assert.equal(events.length, 4);
+		assert.match(events[0], /^status:pi-config:Waiting/);
+		assert.equal(events[1], "waitForIdle");
+		assert.equal(events[2], "status:pi-config:CLEAR");
+		assert.equal(events[3], "reload");
+
+		events.length = 0;
+		await writeFile(join(where.agentDir, "settings.json"), JSON.stringify({ packages: ["./pkg"] }));
+		await handlers.config.handler("", makeCtx(true));
+		assert.deepEqual(events, ["waitForIdle", "reload"]);
+	} finally {
+		if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+		await cleanup();
+	}
+});

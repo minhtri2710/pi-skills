@@ -98,7 +98,7 @@ export function addSkillCatalogHint(value: string) {
 type SkillRef = { name: string; filePath: string };
 const TRUNCATED = "\n[Skill content truncated.]";
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const skillBlock = (skill: SkillRef, body: string) => `<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${dirname(skill.filePath)}.\n\n${body}\n</skill>`;
+const skillBlock = (skill: SkillRef, body: string) => `<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${escapeAttribute(dirname(skill.filePath))}.\n\n${body}\n</skill>`;
 
 export async function loadSkill(skill: SkillRef, maxChars = 24_000) {
 	const body = stripFrontmatter(await readFile(skill.filePath, "utf8"));
@@ -106,12 +106,40 @@ export async function loadSkill(skill: SkillRef, maxChars = 24_000) {
 	return skillBlock(skill, content + (nextOffset === undefined ? "" : TRUNCATED + "\nContinue: skill_search " + JSON.stringify({ skill: skill.name, offset: nextOffset })));
 }
 
+function fencedRanges(text: string): [number, number][] {
+	const ranges: [number, number][] = [];
+	let fence: { char: string; len: number; start: number } | undefined;
+	let offset = 0;
+	for (const line of text.matchAll(/[^\n]*\n|[^\n]+/g)) {
+		const raw = line[0];
+		const content = raw.replace(/\r?\n$/, "");
+		if (!fence) {
+			const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+			if (open && (open[1][0] !== "`" || !open[2].includes("`"))) {
+				fence = { char: open[1][0], len: open[1].length, start: offset };
+			}
+		} else {
+			const close = new RegExp(`^ {0,3}${fence.char}{${fence.len},}[ \\t]*$`);
+			if (close.test(content)) {
+				ranges.push([fence.start, offset + raw.length]);
+				fence = undefined;
+			}
+		}
+		offset += raw.length;
+	}
+	if (fence) ranges.push([fence.start, text.length]);
+	return ranges;
+}
+
+const inRanges = (offset: number, ranges: readonly [number, number][]) => ranges.some(([start, end]) => offset >= start && offset < end);
+
 /**
  * Pi expands `/skill:name` only at the start of a message. For each token after the first message character that names a known skill, this inserts
- * that skill's block at the token. undefined: nothing to add.
+ * that skill's block at the token, skipping tokens inside fenced code blocks. undefined: nothing to add.
  */
 export async function expandSkillTokens(text: string, skills: ReadonlyMap<string, SkillRef>, loaded?: Set<string>) {
-	const names = new Set([...text.matchAll(SKILL_TOKEN)].filter((match) => (match.index ?? 0) > 0).map((match) => match[1]));
+	const fences = fencedRanges(text);
+	const names = new Set([...text.matchAll(SKILL_TOKEN)].filter((match) => (match.index ?? 0) > 0 && !inRanges(match.index ?? 0, fences)).map((match) => match[1]));
 	const blocks = new Map<string, string>();
 	await Promise.all([...names].map(async (name) => {
 		const skill = skills.get(name);
@@ -120,7 +148,7 @@ export async function expandSkillTokens(text: string, skills: ReadonlyMap<string
 	}));
 	if (!blocks.size) return undefined;
 	for (const name of blocks.keys()) loaded?.add(name);
-	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 ? token : blocks.get(name) ?? token);
+	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 || inRanges(offset, fences) ? token : blocks.get(name) ?? token);
 }
 
 const MAX_RESULTS = 8;
