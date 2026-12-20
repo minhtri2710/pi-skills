@@ -252,7 +252,7 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 				notify: (message: string, level: string) => notes.push([level, message]),
 				custom: async (factory: any) => {
 					let closed = false;
-					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text }, {}, () => { closed = true; });
+					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, () => { closed = true; });
 					assert.match(plain(view.render(80)), /\[Skills\]\s+Extensions\s+Tools\s+MCP/);
 					// Framed like /settings: a full-width border above and below.
 					const framed = plain(view.render(80)).split("\n");
@@ -282,7 +282,7 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 		// A save that fails is reported and the item shows its real state; nothing was saved, so Pi does not reload.
 		await writeFile(join(where.agentDir, "settings.json"), JSON.stringify({ packages: ["./pkg"] }));
 		ctx.ui.custom = async (factory: any) => {
-			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text }, {}, () => {});
+			const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }, {}, () => {});
 			view.tabs[0].toggle = async () => { throw new Error("disk full"); };
 			view.handleInput(" ");
 			await Promise.all(view.saving);
@@ -417,7 +417,7 @@ test("/config runs toggleResource write and follow-up loadResources in one seria
 				ui: {
 					notify: () => {},
 					custom: async (factory: any) => {
-						const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text }, {}, () => {});
+						const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text, bold: (text: string) => text }, {}, () => {});
 						const skillsTab = view.tabs[0];
 						const draftsIdx = String(skillsTab.items.findIndex((i: any) => i.label === "drafts"));
 						const notesIdx = String(skillsTab.items.findIndex((i: any) => i.label === "notes"));
@@ -484,7 +484,7 @@ test("/config shows and clears a status before waitForIdle when mid-turn", async
 				notify: () => {},
 				setStatus: (key: string, text?: string) => { events.push(`status:${key}:${text ?? "CLEAR"}`); },
 				custom: async (factory: any) => {
-					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text }, {}, () => {});
+					const view = factory({ requestRender() {}, terminal: { rows: 30 } }, { fg: (_c: string, text: string) => text, bold: (text: string) => text }, {}, () => {});
 					view.handleInput(" ");
 					await Promise.all(view.saving);
 				},

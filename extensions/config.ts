@@ -219,9 +219,17 @@ export function toggleTool(pi: ExtensionAPI, item: ToolItem, enabled: boolean) {
 	if (pi.getActiveTools().includes(item.name) !== enabled) throw new Error(`Pi did not ${enabled ? "activate" : "deactivate"} ${item.name}.`);
 }
 
-/** Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes. */
+type ViewTheme = { fg(color: "border" | "accent" | "dim", text: string): string; bold(text: string): string };
+const plainTheme: ViewTheme = { fg: (_color, text) => text, bold: (text) => text };
+
+/**
+ * Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes.
+ * Not Focusable: pi-tui 1.10.0's SettingsList does not forward focus to its search input, so there is nothing to hand
+ * `focused` to. Implement Focusable here, forwarding to the list, once SettingsList forwards focus to its search input.
+ */
 export class ConfigView {
 	border: DynamicBorder;
+	theme: ViewTheme;
 	tabs: Tab[];
 	index: number;
 	requestRender: () => void;
@@ -232,9 +240,10 @@ export class ConfigView {
 	latest = new Map<Item, number>();
 	list!: SettingsList;
 
-	constructor(tabs: Tab[], { requestRender, done, notify, border = (text) => text }: { requestRender: () => void; done: () => void; notify: ConfigView["notify"]; border?: (text: string) => string }) {
+	constructor(tabs: Tab[], { requestRender, done, notify, theme = plainTheme }: { requestRender: () => void; done: () => void; notify: ConfigView["notify"]; theme?: ViewTheme }) {
 		/** Framed above and below like /settings, in the theme the host passes to ctx.ui.custom(). */
-		this.border = new DynamicBorder(border);
+		this.border = new DynamicBorder((text) => theme.fg("border", text));
+		this.theme = theme;
 		this.tabs = tabs;
 		this.index = 0;
 		this.requestRender = requestRender;
@@ -283,10 +292,11 @@ export class ConfigView {
 	}
 
 	render(width: number): string[] {
-		const tabs = this.tabs.map((tab, index) => index === this.index ? `[${tab.title}]` : ` ${tab.title} `).join(" ");
+		const { fg, bold } = this.theme;
+		const tabs = this.tabs.map((tab, index) => index === this.index ? bold(fg("accent", `[${tab.title}]`)) : fg("dim", ` ${tab.title} `)).join(" ");
 		const tab = this.tabs[this.index];
 		const [line] = this.border.render(width);
-		return [line, truncateToWidth(tabs, width), ...wrapTextWithAnsi(tab.hint, width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty]), line];
+		return [line, truncateToWidth(tabs, width), ...wrapTextWithAnsi(fg("dim", tab.hint), width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty]), line];
 	}
 
 	invalidate() { this.list.invalidate(); }
@@ -328,9 +338,9 @@ export default function config(pi: ExtensionAPI) {
 			];
 			let view: ConfigView | undefined;
 			await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-				view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done: () => done(), notify: (message, level) => ctx.ui.notify(message, level), border: (text) => theme.fg("border", text) });
+				view = new ConfigView(tabs, { requestRender: () => tui.requestRender(), done: () => done(), notify: (message, level) => ctx.ui.notify(message, level), theme });
 				return view;
-			});
+			}, { blocked: { kind: "question", message: "Configure Pi resources" } });
 			// A toggle shows at once but saves after; one closed mid-save still counts.
 			await Promise.all(view?.saving ?? []);
 			if (!reload) return;
