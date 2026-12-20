@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import skillsCatalog, { RELOAD_GRACE_MS } from "../extensions/skills-catalog.ts";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
+import skillsCatalog from "../extensions/skills-catalog.ts";
 import { registerWorkerSkills, searchSkills, workerSkillsExtension, WORKER_EXTENSION_NAME, type SearchableSkill } from "../extensions/skills-catalog-core.ts";
 
 const REGISTRY = Symbol.for("pi-durable-shared.worker-extensions");
