@@ -473,3 +473,21 @@ test("session_start clears skillsIndex from the previous session", async () => {
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("session_shutdown resets autocompleteEditorInstalled so a subsequent session_start reinstalls it", async () => {
+	const { pi, handlers } = createFakePi();
+	skillsCatalog(pi);
+	let installs = 0;
+	const ui: any = {
+		addAutocompleteProvider: () => { installs++; },
+		getEditorComponent: () => undefined,
+		setEditorComponent() {},
+	};
+	const ctx: any = { sessionManager: { getBranch: () => [] }, ui };
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "resume" }, ctx);
+	assert.equal(installs, 1);
+	await handlers.get("session_shutdown")![0]({ type: "session_shutdown", reason: "quit" }, ctx);
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	assert.equal(installs, 2);
+});

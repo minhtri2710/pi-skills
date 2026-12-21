@@ -208,5 +208,8 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	// it after RELOAD_GRACE_MS, which leaves a next instance's registration in place and removes it when the reload disabled this extension.
 	const workerSkills = reloadGrace(() => registerWorkerSkills(() => skillsIndex));
 	workerSkills.offer();
-	pi.on("session_shutdown", (event) => { workerSkills.shutdown(event.reason); });
+	pi.on("session_shutdown", (event) => {
+		autocompleteEditorInstalled = false;
+		workerSkills.shutdown(event.reason);
+	});
 }
