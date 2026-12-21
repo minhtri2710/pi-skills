@@ -194,6 +194,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		name: "skill_search",
 		label: "Search Skills",
 		description: SKILL_SEARCH_DESCRIPTION,
+		promptSnippet: "Search and load installed skills by topic or exact name",
 		annotations: { readOnlyHint: true },
 		parameters: skillSearchParameters,
 		outputSchema: skillSearchOutput,
