@@ -67,7 +67,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 			// Only a user prompt carries text to match; custom-message runs (for example job notices) have none.
 			if (event.messageType === "user" && skills.length > 0) {
-				const autoloadedSkills = new Set(getAutoloadedSkills(branch));
+				const autoloadedSkills = new Set(getAutoloadedSkills(ctx.sessionManager.buildContextEntries()));
 				const match = findAutoloadSkill(event.prompt, skills.filter((skill) => !skill.disableModelInvocation && !autoloadedSkills.has(skill.name)));
 				if (match) {
 					try {
