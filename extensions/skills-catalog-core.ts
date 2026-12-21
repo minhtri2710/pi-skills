@@ -15,7 +15,7 @@ const STOP_WORDS = new Set([
 const SKILL_TOKEN = /(?<![^\s([{<])\/skill:([\p{L}\p{N}_-]+)/gu;
 
 /** The fields of a session entry read here; a custom entry's payload is whatever its writer stored. */
-type Entry = { type: string; id?: string; firstKeptEntryId?: string | null; customType?: string; data?: unknown; details?: unknown };
+type Entry = { type: string; customType?: string; data?: unknown; details?: unknown };
 type SkillInfo = { name: string; description: string };
 
 export function getLastState(entries: readonly Entry[]) {
@@ -27,23 +27,10 @@ export function getLastState(entries: readonly Entry[]) {
 	return false;
 }
 
-/**
- * The entries of a branch (root first) that are still in the model's context: from the latest compaction's first kept entry on.
- * Those before it were summarised away, and what they carried is no longer there. A kept entry that is not on the branch leaves
- * only what follows the compaction.
- */
-function entriesInContext(entries: readonly Entry[]) {
-	const compaction = entries.findLastIndex((entry) => entry.type === "compaction");
-	if (compaction < 0) return entries;
-	const keptId = entries[compaction].firstKeptEntryId;
-	const kept = keptId ? entries.findIndex((entry) => entry.id === keptId) : -1;
-	return entries.slice(kept >= 0 && kept < compaction ? kept : compaction + 1);
-}
-
-/** The skills autoloaded into the context the model still has: one summarised away by a compaction may load again. */
+/** The skills autoloaded into the active context entries (from `sessionManager.buildContextEntries()`). */
 export function getAutoloadedSkills(entries: readonly Entry[]) {
 	const names = new Set<string>();
-	for (const entry of entriesInContext(entries)) {
+	for (const entry of entries) {
 		const skill = entry.type === "custom_message" && entry.customType === SKILL_AUTOLOAD ? (entry.details as { skill?: unknown } | undefined)?.skill : undefined;
 		if (typeof skill === "string") names.add(skill);
 	}
@@ -90,10 +77,7 @@ export function stripFrontmatter(content: string) {
 	return input.trim();
 }
 
-export function addSkillCatalogHint(value: string) {
-	const hint = "Use skill_search for matching specialized instructions; use /skill:name for explicit invocation.";
-	return value.includes("<available_skills>") ? value.replace("</available_skills>", `${hint}\n</available_skills>`) : value;
-}
+export const SKILL_CATALOG_HINT = "Use skill_search for matching specialized instructions; use /skill:name for explicit invocation.";
 
 type SkillRef = { name: string; filePath: string };
 const TRUNCATED = "\n[Skill content truncated.]";

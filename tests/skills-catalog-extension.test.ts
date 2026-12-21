@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, getSystemMessageText } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import skillsCatalog from "../extensions/skills-catalog.ts";
@@ -56,7 +56,7 @@ test("catalog hides metadata but keeps explicit slash commands and search", asyn
 		const branch: any[] = [];
 		const ctx: any = {
 			cwd: directory,
-			sessionManager: { getBranch: () => branch },
+			sessionManager: { getBranch: () => branch, buildContextEntries: () => branch },
 			ui: {
 				addAutocompleteProvider: (factory: any) => autocompleteProviders.push(factory),
 				getEditorComponent: () => currentEditorFactory,
@@ -155,7 +155,7 @@ test("/skills on and off show or hide the catalog per branch; off restores autol
 	const branch: any[] = [];
 	const notes: string[] = [];
 	let activeBranch = branch;
-	const ctx: any = { ui: { notify: (message: string) => notes.push(message) }, sessionManager: { getBranch: () => activeBranch } };
+	const ctx: any = { ui: { notify: (message: string) => notes.push(message) }, sessionManager: { getBranch: () => activeBranch, buildContextEntries: () => activeBranch } };
 	pi.appendEntry = (customType: string, data: unknown) => branch.push({ type: "custom", customType, data });
 	skillsCatalog(pi);
 	const directory = await mkdtemp(join(tmpdir(), "pi-skills-ext-test-"));
@@ -165,19 +165,27 @@ test("/skills on and off show or hide the catalog per branch; off restores autol
 	try {
 		const section = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n  </skill>\n</available_skills>";
 		await registrations.commands.get("skills").handler("on", ctx);
-		const shown: any = { skills, sections: { skills: section } };
+		// Real Pi passes options.skills and promptGuidelines (never pre-populated sections.skills).
+		const shown: any = { skills: [...skills], promptGuidelines: [], sections: {} };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: shown }, ctx);
-		assert.match(shown.sections.skills, /security-audit[\s\S]*skill_search/u);
+		assert.deepEqual(shown.skills.map((skill: any) => skill.name), ["security-audit"]);
+		assert.ok(shown.promptGuidelines.some((line: string) => /skill_search/.test(line) && /\/skill:name/.test(line)));
 		assert.equal(handlers.get("context_with_system")![0]({ messages: [{ role: "system", sections: { skills: section } }] }), undefined);
 		// Another branch never turned it on.
 		activeBranch = [];
 		handlers.get("session_tree")![0]({}, ctx);
-		const hidden: any = { skills, sections: { skills: section } };
+		const hidden: any = { skills: [...skills], promptGuidelines: [], sections: {} };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: hidden }, ctx);
+		assert.deepEqual(hidden.skills, []);
 		assert.equal(hidden.sections.skills, undefined);
+		assert.deepEqual(hidden.promptGuidelines, []);
+		const stripped = handlers.get("context_with_system")![0]({ messages: [{ role: "system", sections: { skills: section } }] });
+		assert.equal(stripped.messages[0].sections.skills, null);
 		activeBranch = branch;
 		await registrations.commands.get("skills").handler("off", ctx);
-		const autoload = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills, sections: {} } }, ctx);
+		const offOptions: any = { skills: [...skills], promptGuidelines: [], sections: {} };
+		const autoload = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: offOptions }, ctx);
+		assert.deepEqual(offOptions.skills, []);
 		assert.equal(autoload.message.details.skill, "security-audit");
 		await registrations.commands.get("skills").handler("list", ctx);
 		assert.match(notes.at(-1)!, /Usage: \/skills on\|off .*\/config/u);
@@ -189,7 +197,7 @@ test("/skills on and off show or hide the catalog per branch; off restores autol
 test("slash-prefixed input does not trigger automatic skill loading", async () => {
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
-	const ctx: any = { sessionManager: { getBranch: () => [] } };
+	const ctx: any = { sessionManager: { getBranch: () => [], buildContextEntries: () => [] } };
 	const options = { skills: [{ name: "security-audit", description: "Audit security vulnerabilities", filePath: "/skills/security/SKILL.md" }], sections: { skills: "<available_skills>security audit</available_skills>" } };
 	const result = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "/skills list security audit", systemPromptOptions: options }, ctx);
 	assert.equal(result, undefined);
@@ -200,7 +208,7 @@ test("slash-prefixed input does not trigger automatic skill loading", async () =
 test("a run started by a custom message skips autoload without a prompt", async () => {
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
-	const ctx: any = { sessionManager: { getBranch: () => [] } };
+	const ctx: any = { sessionManager: { getBranch: () => [], buildContextEntries: () => [] } };
 	const options = { skills: [{ name: "security-audit", description: "Audit security vulnerabilities", filePath: "/skills/security/SKILL.md" }], sections: {} };
 	const result = await handlers.get("before_agent_start")![0]({ messageType: "custom", message: { customType: "background-bash", content: "audit security vulnerabilities" }, systemPromptOptions: options }, ctx);
 	assert.equal(result, undefined);
@@ -211,7 +219,7 @@ test("skill commands found after session_start are offered, whatever the case of
 	skillsCatalog(pi);
 	const providers: any[] = [];
 	const ctx: any = {
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => [], buildContextEntries: () => [] },
 		ui: { addAutocompleteProvider: (factory: any) => providers.push(factory), getEditorComponent: () => undefined, setEditorComponent() {} },
 	};
 	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
@@ -295,7 +303,7 @@ test("skill completion preserves closing punctuation after a mid-token replaceme
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
 	const providers: any[] = [];
-	const ctx: any = { sessionManager: { getBranch: () => [] }, ui: { addAutocompleteProvider: (factory: any) => providers.push(factory), getEditorComponent: () => undefined, setEditorComponent() {} } };
+	const ctx: any = { sessionManager: { getBranch: () => [], buildContextEntries: () => [] }, ui: { addAutocompleteProvider: (factory: any) => providers.push(factory), getEditorComponent: () => undefined, setEditorComponent() {} } };
 	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
 	const autocomplete = providers[0]({ getSuggestions: async () => null, applyCompletion: () => ({}) });
 	const line = "review (/sec) now", cursor = line.indexOf(")");
@@ -311,7 +319,7 @@ test("the autocomplete editor hook leaves an editor without Pi's autocomplete me
 	let plainText = "";
 	const plainEditor = { handleInput(data: string) { plainText += data; }, getText: () => plainText };
 	const ui: any = { addAutocompleteProvider() {}, getEditorComponent: () => () => plainEditor, setEditorComponent: (next: any) => { factory = next; } };
-	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [] }, ui });
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [], buildContextEntries: () => [] }, ui });
 	const editor = factory({}, {}, {});
 	assert.equal(editor, plainEditor);
 	editor.handleInput("/");
@@ -328,7 +336,7 @@ test("the autocomplete editor hook opens the menu for a slash at the start of a 
 			getText: () => text, getCursor: () => ({ line, col: text.length - (line === 1 ? "first".length : 0) }), getLines: () => line ? ["first", text.slice("first".length)] : [text], isShowingAutocomplete: () => false, tryTriggerAutocomplete: () => { triggered++; },
 		};
 		const ui: any = { addAutocompleteProvider() {}, getEditorComponent: () => () => editor, setEditorComponent: (next: any) => { factory = next; } };
-		await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [] }, ui });
+		await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { sessionManager: { getBranch: () => [], buildContextEntries: () => [] }, ui });
 		const wrapped = factory({}, {}, {});
 		if (line === 1) text = "first";
 		wrapped.handleInput("/");
@@ -345,7 +353,7 @@ async function indexedSkill(directory: string) {
 	skillsCatalog(pi);
 	await handlers.get("before_agent_start")![0](
 		{ type: "before_agent_start", prompt: "hello", messageType: "user", systemPromptOptions: { sections: { skills: "<available_skills></available_skills>" }, skills: [{ name: "security-audit", description: "Audit code for security vulnerabilities", filePath }] } },
-		{ sessionManager: { getBranch: () => [] } },
+		{ sessionManager: { getBranch: () => [], buildContextEntries: () => [] } },
 	);
 	return { handlers, registrations };
 }
@@ -354,7 +362,7 @@ test("a non-TUI session_start adds no autocomplete", async () => {
 	const { pi, handlers } = createFakePi();
 	skillsCatalog(pi);
 	let added = false;
-	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { mode: "rpc", sessionManager: { getBranch: () => [] }, ui: { addAutocompleteProvider: () => { added = true; } } });
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, { mode: "rpc", sessionManager: { getBranch: () => [], buildContextEntries: () => [] }, ui: { addAutocompleteProvider: () => { added = true; } } });
 	assert.equal(added, false);
 });
 
@@ -408,7 +416,7 @@ test("skill pages round-trip in Code Mode; only listed, enabled Markdown can be 
 	await symlink(dir, join(refs, "loop"));
 	const { pi, registrations, handlers } = createFakePi();
 	skillsCatalog(pi);
-	const context = { sessionManager: { getBranch: () => [] } };
+	const context = { sessionManager: { getBranch: () => [], buildContextEntries: () => [] } };
 	const skills = [{ name: "example", filePath, description: "Demo" }, { name: "hidden", filePath, description: "Blocked", disableModelInvocation: true }];
 	await handlers.get("before_agent_start")![0]({ systemPromptOptions: { skills, sections: {} } }, context);
 	const call = (args: object) => registrations.tools.get("skill_search").execute("id", args);
@@ -452,7 +460,7 @@ test("a before_agent_start with no skills empties the index, so skill_search fin
 		const { handlers, registrations } = await indexedSkill(directory);
 		await handlers.get("before_agent_start")![0](
 			{ type: "before_agent_start", prompt: "hello", messageType: "user", systemPromptOptions: { sections: {}, skills: [] } },
-			{ sessionManager: { getBranch: () => [] } },
+			{ sessionManager: { getBranch: () => [], buildContextEntries: () => [] } },
 		);
 		const result = await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] });
 		assert.equal(result.structuredContent.matches.length, 0);
@@ -466,10 +474,68 @@ test("session_start clears skillsIndex from the previous session", async () => {
 	try {
 		const { handlers, registrations } = await indexedSkill(directory);
 		assert.equal((await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] })).structuredContent.matches.length, 1);
-		await handlers.get("session_start")![0]({ type: "session_start", reason: "new" }, { mode: "rpc", sessionManager: { getBranch: () => [] } });
+		await handlers.get("session_start")![0]({ type: "session_start", reason: "new" }, { mode: "rpc", sessionManager: { getBranch: () => [], buildContextEntries: () => [] } });
 		assert.equal((await registrations.tools.get("skill_search").execute("id", { queries: ["security audit"] })).structuredContent.matches.length, 0);
 		assert.deepEqual(await handlers.get("input")![0]({ type: "input", text: "please run /skill:security-audit now", source: "interactive" }, {}), { action: "continue" });
 	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("session_shutdown resets autocompleteEditorInstalled so a subsequent session_start reinstalls it", async () => {
+	const { pi, handlers } = createFakePi();
+	skillsCatalog(pi);
+	let installs = 0;
+	const ui: any = {
+		addAutocompleteProvider: () => { installs++; },
+		getEditorComponent: () => undefined,
+		setEditorComponent() {},
+	};
+	const ctx: any = { sessionManager: { getBranch: () => [], buildContextEntries: () => [] }, ui };
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "resume" }, ctx);
+	assert.equal(installs, 1);
+	await handlers.get("session_shutdown")![0]({ type: "session_shutdown", reason: "quit" }, ctx);
+	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
+	assert.equal(installs, 2);
+});
+
+test("/skills on reaches the real Pi system prompt with both the skill catalog and skill_search hint", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-prompt-test-"));
+	const priorHome = process.env.HOME;
+	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+	try {
+		const agentDir = join(directory, "agent"), skillDir = join(directory, "skills/security-audit"), filePath = join(directory, "skills/security-audit/SKILL.md");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(skillDir, { recursive: true });
+		process.env.HOME = agentDir;
+		await writeFile(filePath, "---\nname: security-audit\ndescription: Audit code\n---\nAudit body");
+		const settings = SettingsManager.create(directory, agentDir);
+		const skill = { name: "security-audit", description: "Audit code", filePath, baseDir: skillDir, sourceInfo: { source: "test", scope: "temporary" as const, origin: "top-level" as const, path: filePath, baseDir: skillDir }, disableModelInvocation: false };
+		const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, extensionFactories: [skillsCatalog], skillsOverride: () => ({ skills: [skill], diagnostics: [] }) });
+		await resourceLoader.reload();
+		const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+		const faux = fauxProvider();
+		modelRuntime.registerNativeProvider(faux.provider);
+		const prompts: string[] = [];
+		faux.setResponses([
+			(context) => {
+				const sys = context.messages.filter((message) => message.role === "system").map(getSystemMessageText).join("\n");
+				prompts.push(sys);
+				return fauxAssistantMessage("ack");
+			},
+		]);
+		const sessionManager = SessionManager.inMemory(directory);
+		sessionManager.appendCustomEntry("skills-catalog-state", { enabled: true });
+		session = (await createAgentSession({ cwd: directory, agentDir, modelRuntime, model: faux.getModel(), thinkingLevel: "off", resourceLoader, sessionManager, settingsManager: settings })).session;
+		await session.prompt("hello");
+		assert.equal(prompts.length, 1);
+		assert.match(prompts[0]!, /security-audit/);
+		assert.match(prompts[0]!, /Use skill_search for matching specialized instructions; use \/skill:name for explicit invocation\./);
+	} finally {
+		session?.dispose();
+		if (priorHome === undefined) delete process.env.HOME;
+		else process.env.HOME = priorHome;
 		await rm(directory, { recursive: true, force: true });
 	}
 });

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
 
 const skills = [
 	{ name: "frontend-design", description: "Design polished responsive frontend interfaces" },
@@ -48,11 +49,6 @@ test("frontmatter is removed without changing the skill instructions", () => {
 	assert.equal(stripFrontmatter("# No frontmatter"), "# No frontmatter");
 });
 
-test("catalog hint stays inside the skill section", () => {
-	assert.match(addSkillCatalogHint("<available_skills>\n</available_skills>"), /skill_search.*available_skills/s);
-	assert.equal(addSkillCatalogHint("skills hidden"), "skills hidden");
-});
-
 test("loading a skill resolves its directory and bounds output", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "pi-skills-[x]-"));
 	try {
@@ -69,14 +65,23 @@ test("loading a skill resolves its directory and bounds output", async () => {
 });
 
 test("a skill autoloaded before a compaction that dropped it may load again; one the compaction kept may not", () => {
-	const load = (id: string, skill: string) => ({ type: "custom_message", id, customType: "skill-autoload", details: { skill } });
-	const message = (id: string) => ({ type: "message", id });
-	const branch = [load("a", "dropped"), message("b"), load("c", "kept"), message("d"), { type: "compaction", id: "e", firstKeptEntryId: "c" }, load("f", "after")];
-	assert.deepEqual(getAutoloadedSkills(branch), ["kept", "after"]);
+	const session = SessionManager.inMemory("/tmp");
+	session.appendCustomMessageEntry("skill-autoload", "dropped", false, { skill: "dropped" });
+	session.appendMessage({ role: "user", content: "b", timestamp: 1 });
+	const keptId = session.appendCustomMessageEntry("skill-autoload", "kept", false, { skill: "kept" });
+	session.appendMessage({ role: "user", content: "d", timestamp: 2 });
+	session.appendCompaction("summary", keptId, 100);
+	const afterId = session.appendCustomMessageEntry("skill-autoload", "after", false, { skill: "after" });
+	assert.deepEqual(getAutoloadedSkills(session.buildContextEntries()), ["kept", "after"]);
 	// A later compaction that keeps only what follows it drops the earlier ones too.
-	assert.deepEqual(getAutoloadedSkills([...branch, { type: "compaction", id: "g", firstKeptEntryId: "f" }]), ["after"]);
+	session.appendCompaction("summary2", afterId, 100);
+	assert.deepEqual(getAutoloadedSkills(session.buildContextEntries()), ["after"]);
 	// A first kept entry that is not on the branch leaves only what follows the compaction.
-	assert.deepEqual(getAutoloadedSkills([load("a", "dropped"), { type: "compaction", id: "e", firstKeptEntryId: "gone" }, load("f", "after")]), ["after"]);
+	const other = SessionManager.inMemory("/tmp");
+	other.appendCustomMessageEntry("skill-autoload", "dropped", false, { skill: "dropped" });
+	other.appendCompaction("summary", "gone", 100);
+	other.appendCustomMessageEntry("skill-autoload", "after", false, { skill: "after" });
+	assert.deepEqual(getAutoloadedSkills(other.buildContextEntries()), ["after"]);
 });
 
 test("autoloaded skills are tracked from custom message entries on the branch", () => {

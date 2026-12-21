@@ -1,8 +1,8 @@
 import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager, type ExtensionAPI, type PackageSource, type PathMetadata, type ResolvedResource } from "@earendil-works/pi-coding-agent";
+import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { Key, matchesKey, SettingsList, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { randomUUID } from "node:crypto";
-import { readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 
 const TABS = ["Skills", "Extensions", "Tools", "MCP"];
@@ -195,15 +195,7 @@ async function writeMcp(item: McpItem, enabled: boolean) {
 	else if (server.command === undefined && server.url === undefined && server.type === undefined) server.enabled = true;
 	else delete server.enabled;
 	const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? "  ";
-	const temporary = `${file}.${randomUUID()}.tmp`;
-	try {
-		await writeFile(temporary, `${JSON.stringify(document, null, indent)}\n`, { mode: (await stat(file)).mode & 0o777, flag: "wx" });
-		await rename(temporary, file);
-	} catch (error) {
-		// The write's own failure is what the user sees; a leftover temporary file that cannot be removed is not.
-		await rm(temporary, { force: true }).catch(() => {});
-		throw error;
-	}
+	writeFileAtomic(file, `${JSON.stringify(document, null, indent)}\n`);
 }
 
 /** Tools for this session, as `setActiveTools()` changes them; Pi records the loadout, so a resumed session keeps it. */

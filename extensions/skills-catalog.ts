@@ -1,22 +1,12 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { EditorComponent } from "@earendil-works/pi-tui";
+import { fuzzyFilter, type EditorComponent } from "@earendil-works/pi-tui";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
+import { expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_CATALOG_HINT, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
 
 const isAutocompleteEditor = (editor: EditorComponent): editor is AutocompleteEditor => ["getCursor", "getLines", "isShowingAutocomplete", "tryTriggerAutocomplete"].every((method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
-
-function isFuzzyMatch(query: string, value: string) {
-	let index = 0;
-	for (const character of query) {
-		index = value.indexOf(character, index);
-		if (index === -1) return false;
-		index++;
-	}
-	return true;
-}
 
 function findSlashToken(text: string) {
 	const token = text.match(/\/[^\s]*$/u)?.[0];
@@ -67,8 +57,11 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		catalogEnabled = getLastState(branch);
 		const skills = event.systemPromptOptions.skills ?? [];
 		skillsIndex = skills;
-		if (catalogEnabled && event.systemPromptOptions.sections.skills) {
-			event.systemPromptOptions.sections.skills = addSkillCatalogHint(event.systemPromptOptions.sections.skills);
+		if (catalogEnabled && skills.length > 0) {
+			event.systemPromptOptions.promptGuidelines ??= [];
+			if (!event.systemPromptOptions.promptGuidelines.includes(SKILL_CATALOG_HINT)) {
+				event.systemPromptOptions.promptGuidelines.push(SKILL_CATALOG_HINT);
+			}
 		}
 		if (!catalogEnabled) {
 			delete event.systemPromptOptions.sections.skills;
@@ -77,7 +70,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 			// Only a user prompt carries text to match; custom-message runs (for example job notices) have none.
 			if (event.messageType === "user" && skills.length > 0) {
-				const autoloadedSkills = new Set(getAutoloadedSkills(branch));
+				const autoloadedSkills = new Set(getAutoloadedSkills(ctx.sessionManager.buildContextEntries()));
 				const match = findAutoloadSkill(event.prompt, skills.filter((skill) => !skill.disableModelInvocation && !autoloadedSkills.has(skill.name)));
 				if (match) {
 					try {
@@ -126,9 +119,9 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 				const prefix = command.token.toLowerCase();
 				const query = prefix.slice(1).replace(/^skill:/u, "");
-				const matched = skillSlashCommands()
-					.filter((name) => isFuzzyMatch(query, name.toLowerCase()))
-					.sort((left, right) => Number(!left.toLowerCase().startsWith(query)) - Number(!right.toLowerCase().startsWith(query)) || left.localeCompare(right));
+				const matched = query
+					? fuzzyFilter(skillSlashCommands(), query, (name) => name)
+					: [...skillSlashCommands()].sort((left, right) => left.localeCompare(right));
 				const existing = await current.getSuggestions(lines, cursorLine, cursorCol, options);
 				if (matched.length === 0) return existing;
 				const completions = matched.map((name) => ({ value: `skill:${name}`, label: `skill:${name}` }));
@@ -204,6 +197,7 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		name: "skill_search",
 		label: "Search Skills",
 		description: SKILL_SEARCH_DESCRIPTION,
+		promptSnippet: "Search and load installed skills by topic or exact name",
 		annotations: { readOnlyHint: true },
 		parameters: skillSearchParameters,
 		outputSchema: skillSearchOutput,
@@ -217,5 +211,8 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 	// it after RELOAD_GRACE_MS, which leaves a next instance's registration in place and removes it when the reload disabled this extension.
 	const workerSkills = reloadGrace(() => registerWorkerSkills(() => skillsIndex));
 	workerSkills.offer();
-	pi.on("session_shutdown", (event) => { workerSkills.shutdown(event.reason); });
+	pi.on("session_shutdown", (event) => {
+		autocompleteEditorInstalled = false;
+		workerSkills.shutdown(event.reason);
+	});
 }
