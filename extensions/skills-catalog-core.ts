@@ -175,10 +175,10 @@ function mergeMatches<T extends SkillInfo>(queries: readonly string[], skills: r
 }
 
 export const skillSearchParameters = Type.Object({
-	queries: Type.Optional(Type.Array(Type.String(), { minItems: 1 })),
-	skill: Type.Optional(Type.String({ minLength: 1 })),
-	reference: Type.Optional(Type.String({ minLength: 1 })),
-	offset: Type.Optional(Type.Integer({ minimum: 0 })),
+	queries: Type.Optional(Type.Array(Type.String(), { minItems: 1, description: 'Search texts, always an array even for one search: ["pdf forms"]. There is no "query" parameter.' })),
+	skill: Type.Optional(Type.String({ minLength: 1, description: "Exact name of one skill to read, as a search match lists it. Not with queries." })),
+	reference: Type.Optional(Type.String({ minLength: 1, description: "With skill: a path its references list, to read that file instead." })),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "With skill: the nextOffset of the previous page, to continue reading." })),
 }, { additionalProperties: false });
 export const skillSearchOutput = Type.Object({ matches: Type.Array(Type.Object({
 	name: Type.String(), description: Type.String(), filePath: Type.String(), score: Type.Number(), content: Type.String(),
@@ -213,14 +213,27 @@ function page(body: string, offset: number, room: number) {
 	return { content: body.slice(offset, end), ...(end < body.length ? { nextOffset: end } : {}) };
 }
 
+/** The error for an exact skill name no visible skill has: the closest visible names, and how to search instead. */
+function unknownSkill(name: string, visible: readonly SkillInfo[]) {
+	const lower = name.toLocaleLowerCase();
+	const close = new Set(visible.filter((skill) => {
+		const candidate = skill.name.toLocaleLowerCase();
+		return candidate.includes(lower) || lower.includes(candidate);
+	}).map((skill) => skill.name));
+	for (const match of matchSkills(name.replace(/[-_]/g, " "), visible)) close.add(match.skill.name);
+	const names = [...close].slice(0, 5);
+	return `Unknown skill "${name}".${names.length ? ` Exact names close to it: ${names.join(", ")}.` : ""} To search by topic, use queries: [${JSON.stringify(name)}].`;
+}
+
 /** The exact-page and ranked paths share one content budget and the same read evidence on both hosts. */
 export async function searchSkills(params: Type.Static<typeof skillSearchParameters>, skills: readonly SearchableSkill[]) {
 	const visible = skills.filter(skill => !skill.disableModelInvocation);
 	const exact = params.skill ? params : undefined;
-	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact) throw new Error("Use queries or an exact skill with optional reference and offset");
+	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact) throw new Error('Use either queries (an array: {"queries": ["pdf forms"]}) or skill (an exact name) with optional reference and offset, not both');
 	const ranked = params.queries ? mergeMatches(params.queries, visible).slice(0, MAX_RESULTS)
 		: visible.filter(s => s.name === params.skill).map(skill => ({ skill, score: 0 }));
-	if (exact && ranked.length !== 1) throw new Error("Unknown or ambiguous skill");
+	if (exact && ranked.length > 1) throw new Error(`Ambiguous skill "${params.skill}": several skills have that name`);
+	if (exact && !ranked.length) throw new Error(unknownSkill(params.skill!, visible));
 	const matches: Type.Static<typeof skillSearchOutput>["matches"] = [];
 	const blocks: string[] = [];
 	let remaining = 24_000;
@@ -260,7 +273,7 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 /** The custom message type of an autoloaded skill, and the hint a prompt without the skill catalog gets about skill_search. */
 export const SKILL_AUTOLOAD = "skill-autoload";
 export const SKILL_SEARCH_HINT = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill.";
-export const SKILL_SEARCH_DESCRIPTION = "Search and load skills with queries. Matches include content and references. Read one with skill (exact name), optional reference (listed path) and offset (nextOffset to continue).";
+export const SKILL_SEARCH_DESCRIPTION = "Search and load skills with queries, an array of search texts ({\"queries\": [\"pdf forms\"]}). Matches include content and references. Read one with skill (exact name), optional reference (listed path) and offset (nextOffset to continue).";
 
 export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
 const HINT_SECTION = "skill_search";

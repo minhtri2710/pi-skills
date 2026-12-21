@@ -39,6 +39,26 @@ test("searchSkills loads the matching skills a model may invoke, and says so whe
 	}
 });
 
+test("searchSkills names close visible skills for an unknown exact name, and shows the queries array for misuse", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		await assert.rejects(searchSkills({ skill: "security" }, skills), {
+			message: 'Unknown skill "security". Exact names close to it: security-audit. To search by topic, use queries: ["security"].',
+		});
+		await assert.rejects(searchSkills({ skill: "gardening" }, skills), { message: 'Unknown skill "gardening". To search by topic, use queries: ["gardening"].' });
+		// A skill the model may not invoke is unknown to it, and never offered as a close name.
+		await assert.rejects(searchSkills({ skill: "manual-security" }, skills), {
+			message: 'Unknown skill "manual-security". Exact names close to it: security-audit. To search by topic, use queries: ["manual-security"].',
+		});
+		await assert.rejects(searchSkills({ skill: "security-audit", queries: ["audit"] }, skills), /queries \(an array: \{"queries": \["pdf forms"\]\}\)/);
+		await assert.rejects(searchSkills({}, skills), /queries \(an array/);
+		const twice = [skills[0]!, { ...skills[0]!, description: "Copy" }];
+		await assert.rejects(searchSkills({ skill: "security-audit" }, twice), /^Error: Ambiguous skill "security-audit"/);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("searchSkills with several queries returns each query's best match once, at its highest score", async () => {
 	const { directory, skills } = await fixture();
 	try {

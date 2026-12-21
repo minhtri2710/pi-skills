@@ -430,7 +430,7 @@ test("skill pages round-trip in Code Mode; only listed, enabled Markdown can be 
 	for (const path of ["references/../private.md", "references/linked.md", "references/loop/private.md", filePath]) {
 		await assert.rejects(call({ skill: "example", reference: path }), /Unknown skill reference/);
 	}
-	await assert.rejects(call({ skill: "hidden", reference }), /Unknown or ambiguous/);
+	await assert.rejects(call({ skill: "hidden", reference }), (error: Error) => /^Unknown skill "hidden"\./.test(error.message) && !/Exact names/.test(error.message));
 	await assert.rejects(call({ skill: "example", offset: body.length + 1 }), /Invalid skill offset/);
 });
 
