@@ -1,7 +1,7 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, type EditorComponent } from "@earendil-works/pi-tui";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
+import { expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_CATALOG_HINT, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
@@ -57,8 +57,11 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		catalogEnabled = getLastState(branch);
 		const skills = event.systemPromptOptions.skills ?? [];
 		skillsIndex = skills;
-		if (catalogEnabled && event.systemPromptOptions.sections.skills) {
-			event.systemPromptOptions.sections.skills = addSkillCatalogHint(event.systemPromptOptions.sections.skills);
+		if (catalogEnabled && skills.length > 0) {
+			event.systemPromptOptions.promptGuidelines ??= [];
+			if (!event.systemPromptOptions.promptGuidelines.includes(SKILL_CATALOG_HINT)) {
+				event.systemPromptOptions.promptGuidelines.push(SKILL_CATALOG_HINT);
+			}
 		}
 		if (!catalogEnabled) {
 			delete event.systemPromptOptions.sections.skills;

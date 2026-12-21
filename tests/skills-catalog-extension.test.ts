@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CustomEditor, initTheme } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, getSystemMessageText } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import skillsCatalog from "../extensions/skills-catalog.ts";
@@ -165,19 +165,27 @@ test("/skills on and off show or hide the catalog per branch; off restores autol
 	try {
 		const section = "<available_skills>\n  <skill>\n    <name>security-audit</name>\n  </skill>\n</available_skills>";
 		await registrations.commands.get("skills").handler("on", ctx);
-		const shown: any = { skills, sections: { skills: section } };
+		// Real Pi passes options.skills and promptGuidelines (never pre-populated sections.skills).
+		const shown: any = { skills: [...skills], promptGuidelines: [], sections: {} };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: shown }, ctx);
-		assert.match(shown.sections.skills, /security-audit[\s\S]*skill_search/u);
+		assert.deepEqual(shown.skills.map((skill: any) => skill.name), ["security-audit"]);
+		assert.ok(shown.promptGuidelines.some((line: string) => /skill_search/.test(line) && /\/skill:name/.test(line)));
 		assert.equal(handlers.get("context_with_system")![0]({ messages: [{ role: "system", sections: { skills: section } }] }), undefined);
 		// Another branch never turned it on.
 		activeBranch = [];
 		handlers.get("session_tree")![0]({}, ctx);
-		const hidden: any = { skills, sections: { skills: section } };
+		const hidden: any = { skills: [...skills], promptGuidelines: [], sections: {} };
 		await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "ordinary", systemPromptOptions: hidden }, ctx);
+		assert.deepEqual(hidden.skills, []);
 		assert.equal(hidden.sections.skills, undefined);
+		assert.deepEqual(hidden.promptGuidelines, []);
+		const stripped = handlers.get("context_with_system")![0]({ messages: [{ role: "system", sections: { skills: section } }] });
+		assert.equal(stripped.messages[0].sections.skills, null);
 		activeBranch = branch;
 		await registrations.commands.get("skills").handler("off", ctx);
-		const autoload = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: { skills, sections: {} } }, ctx);
+		const offOptions: any = { skills: [...skills], promptGuidelines: [], sections: {} };
+		const autoload = await handlers.get("before_agent_start")![0]({ messageType: "user", prompt: "audit security vulnerabilities", systemPromptOptions: offOptions }, ctx);
+		assert.deepEqual(offOptions.skills, []);
 		assert.equal(autoload.message.details.skill, "security-audit");
 		await registrations.commands.get("skills").handler("list", ctx);
 		assert.match(notes.at(-1)!, /Usage: \/skills on\|off .*\/config/u);
@@ -490,4 +498,44 @@ test("session_shutdown resets autocompleteEditorInstalled so a subsequent sessio
 	await handlers.get("session_shutdown")![0]({ type: "session_shutdown", reason: "quit" }, ctx);
 	await handlers.get("session_start")![0]({ type: "session_start", reason: "startup" }, ctx);
 	assert.equal(installs, 2);
+});
+
+test("/skills on reaches the real Pi system prompt with both the skill catalog and skill_search hint", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-prompt-test-"));
+	const priorHome = process.env.HOME;
+	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+	try {
+		const agentDir = join(directory, "agent"), skillDir = join(directory, "skills/security-audit"), filePath = join(directory, "skills/security-audit/SKILL.md");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(skillDir, { recursive: true });
+		process.env.HOME = agentDir;
+		await writeFile(filePath, "---\nname: security-audit\ndescription: Audit code\n---\nAudit body");
+		const settings = SettingsManager.create(directory, agentDir);
+		const skill = { name: "security-audit", description: "Audit code", filePath, baseDir: skillDir, sourceInfo: { source: "test", scope: "temporary" as const, origin: "top-level" as const, path: filePath, baseDir: skillDir }, disableModelInvocation: false };
+		const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, extensionFactories: [skillsCatalog], skillsOverride: () => ({ skills: [skill], diagnostics: [] }) });
+		await resourceLoader.reload();
+		const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+		const faux = fauxProvider();
+		modelRuntime.registerNativeProvider(faux.provider);
+		const prompts: string[] = [];
+		faux.setResponses([
+			(context) => {
+				const sys = context.messages.filter((message) => message.role === "system").map(getSystemMessageText).join("\n");
+				prompts.push(sys);
+				return fauxAssistantMessage("ack");
+			},
+		]);
+		const sessionManager = SessionManager.inMemory(directory);
+		sessionManager.appendCustomEntry("skills-catalog-state", { enabled: true });
+		session = (await createAgentSession({ cwd: directory, agentDir, modelRuntime, model: faux.getModel(), thinkingLevel: "off", resourceLoader, sessionManager, settingsManager: settings })).session;
+		await session.prompt("hello");
+		assert.equal(prompts.length, 1);
+		assert.match(prompts[0]!, /security-audit/);
+		assert.match(prompts[0]!, /Use skill_search for matching specialized instructions; use \/skill:name for explicit invocation\./);
+	} finally {
+		session?.dispose();
+		if (priorHome === undefined) delete process.env.HOME;
+		else process.env.HOME = priorHome;
+		await rm(directory, { recursive: true, force: true });
+	}
 });

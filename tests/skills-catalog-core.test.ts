@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
+import { expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, isExplicitSkillInvocation, loadSkill, matchSkills, stripFrontmatter } from "../extensions/skills-catalog-core.ts";
 
 const skills = [
 	{ name: "frontend-design", description: "Design polished responsive frontend interfaces" },
@@ -47,11 +47,6 @@ test("frontmatter is removed without changing the skill instructions", () => {
 	assert.equal(stripFrontmatter("---\nname: x\ndescription: y\n---\n\n# Instructions\nDo the work."), "# Instructions\nDo the work.");
 	assert.equal(stripFrontmatter("\uFEFF---\r\nname: x\r\n---\r\nBody"), "Body");
 	assert.equal(stripFrontmatter("# No frontmatter"), "# No frontmatter");
-});
-
-test("catalog hint stays inside the skill section", () => {
-	assert.match(addSkillCatalogHint("<available_skills>\n</available_skills>"), /skill_search.*available_skills/s);
-	assert.equal(addSkillCatalogHint("skills hidden"), "skills hidden");
 });
 
 test("loading a skill resolves its directory and bounds output", async () => {

@@ -77,10 +77,7 @@ export function stripFrontmatter(content: string) {
 	return input.trim();
 }
 
-export function addSkillCatalogHint(value: string) {
-	const hint = "Use skill_search for matching specialized instructions; use /skill:name for explicit invocation.";
-	return value.includes("<available_skills>") ? value.replace("</available_skills>", `${hint}\n</available_skills>`) : value;
-}
+export const SKILL_CATALOG_HINT = "Use skill_search for matching specialized instructions; use /skill:name for explicit invocation.";
 
 type SkillRef = { name: string; filePath: string };
 const TRUNCATED = "\n[Skill content truncated.]";
