@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { EditorComponent } from "@earendil-works/pi-tui";
+import { fuzzyFilter, type EditorComponent } from "@earendil-works/pi-tui";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
 
@@ -7,16 +7,6 @@ import { addSkillCatalogHint, expandSkillTokens, findAutoloadSkill, getAutoloade
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
 
 const isAutocompleteEditor = (editor: EditorComponent): editor is AutocompleteEditor => ["getCursor", "getLines", "isShowingAutocomplete", "tryTriggerAutocomplete"].every((method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
-
-function isFuzzyMatch(query: string, value: string) {
-	let index = 0;
-	for (const character of query) {
-		index = value.indexOf(character, index);
-		if (index === -1) return false;
-		index++;
-	}
-	return true;
-}
 
 function findSlashToken(text: string) {
 	const token = text.match(/\/[^\s]*$/u)?.[0];
@@ -126,9 +116,9 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 
 				const prefix = command.token.toLowerCase();
 				const query = prefix.slice(1).replace(/^skill:/u, "");
-				const matched = skillSlashCommands()
-					.filter((name) => isFuzzyMatch(query, name.toLowerCase()))
-					.sort((left, right) => Number(!left.toLowerCase().startsWith(query)) - Number(!right.toLowerCase().startsWith(query)) || left.localeCompare(right));
+				const matched = query
+					? fuzzyFilter(skillSlashCommands(), query, (name) => name)
+					: [...skillSlashCommands()].sort((left, right) => left.localeCompare(right));
 				const existing = await current.getSuggestions(lines, cursorLine, cursorCol, options);
 				if (matched.length === 0) return existing;
 				const completions = matched.map((name) => ({ value: `skill:${name}`, label: `skill:${name}` }));
