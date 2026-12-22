@@ -33,7 +33,7 @@ Type:
 /config
 ```
 
-Press Tab to change tabs, type to filter, press Space or Enter to switch an item, and press Esc to close. Pi reloads if you changed a skill, extension or MCP server.
+Press Tab to change tabs, type to filter, press Enter to switch an item (Space works too while the filter is empty), and press Esc to close. Pi reloads if you changed a skill, extension or MCP server.
 
 ## Commands
 
@@ -51,4 +51,4 @@ Press Tab to change tabs, type to filter, press Space or Enter to switch an item
 - **Tool switches last for the session.** They are not a safety lock: other extensions can switch tools too.
 - **MCP "on" means enabled**, not connected. Use Pi's `/mcp` to see connections.
 
-Where each switch is saved, and how search and workers behave, is in the [reference](docs/reference.md).
+Where each switch is saved, and how search and workers behave, are in the [reference](docs/reference.md).
