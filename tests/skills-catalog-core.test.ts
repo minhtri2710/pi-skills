@@ -22,9 +22,20 @@ test("session catalog setting uses the most recent state on the active branch", 
 	assert.equal(getLastState([]), false);
 });
 
-test("words of one or two letters do not match a skill, a real two-term match still does", () => {
+test("a two-letter name and a plural match a skill, whichever side has the plural, and count once", () => {
+	const catalog = [{ name: "ui-review", description: "Review a screen" }, { name: "query-tuning", description: "Tune a slow index" }, { name: "pdf-forms", description: "Fill in forms" }, { name: "css", description: "Write CSS" }];
+	const names = (query: string) => matchSkills(query, catalog).map((match) => match.skill.name);
+	assert.deepEqual(names("ui"), ["ui-review"]);
+	assert.deepEqual(names("queries"), ["query-tuning"]);
+	assert.deepEqual(names("indexes"), ["query-tuning"]);
+	assert.deepEqual(names("form"), ["pdf-forms"]);
+	assert.deepEqual(names("cs"), [], "a word that ends in ss is no plural");
+	assert.equal(matchSkills("form forms", catalog)[0]!.matchedTerms, 1);
+});
+
+test("small words do not match a skill, a real two-term match still does", () => {
 	const git = [{ name: "git-commit", description: "Commit staged changes in git with a good message" }];
-	// "commit" is a name hit; the short word "in" also appears in the description but must not count as a second term.
+	// "commit" is a name hit; the small word "in" also appears in the description but must not count as a second term.
 	assert.equal(findAutoloadSkill("what is the commit in this repo", git), undefined);
 	assert.equal(findAutoloadSkill("commit my changes", git)?.skill.name, "git-commit");
 });

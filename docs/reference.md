@@ -30,7 +30,7 @@ When the catalog is hidden, Pi can call `skill_search` with `queries`, a list of
 
 Each match returns its name, description and `filePath`; a caller that gets only the structured matches (as from code mode) reads the chosen skill's `filePath`. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
 
-Search and automatic matching use exact word overlap, not semantic embeddings. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input.
+Search and automatic matching use word overlap, not semantic embeddings; a plural matches its singular, and single letters and common small words are ignored. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input.
 
 Combined `skill_search` output is limited to 24,000 characters across returned skills.
 

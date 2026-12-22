@@ -8,7 +8,9 @@ import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-e
 export const STATE_ENTRY = "skills-catalog-state";
 const STOP_WORDS = new Set([
 	"about", "after", "also", "and", "any", "are", "can", "could", "for", "from", "have", "help", "how", "into", "make", "need", "please", "that", "the", "this", "use", "using", "with", "work",
-	"các", "có", "cho", "giúp", "khi", "là", "một", "này", "tôi", "trong", "và", "với",
+	"am", "an", "as", "at", "be", "by", "do", "he", "if", "in", "is", "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+	"bị", "là", "ra", "từ", "và", "về", "đã", "đi", "để", "ở",
+	"các", "có", "cho", "giúp", "khi", "một", "này", "tôi", "trong", "với",
 ]);
 
 /** A `/skill:name` token: at the start of the text, or after whitespace or an opening bracket. */
@@ -41,15 +43,27 @@ function tokenize(value: string): string[] {
 	return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+/** The spellings `term` may have in the singular, itself first: "queries" is also "query", "boxes" also "box". */
+function singulars(term: string) {
+	if (term.length < 4 || !term.endsWith("s") || term.endsWith("ss")) return [term];
+	return [term, term.slice(0, -1), ...(term.endsWith("ies") ? [`${term.slice(0, -3)}y`] : term.endsWith("es") ? [term.slice(0, -2)] : [])];
+}
+
 export function matchSkills<T extends SkillInfo>(query: string, skills: readonly T[]) {
-	// A word of one or two letters (is, in, of) says nothing about which skill is meant.
-	const queryTerms = new Set(tokenize(query).filter((term) => term.length >= 3 && !STOP_WORDS.has(term)));
+	// A single letter says nothing about which skill is meant; two letters may (ui, qa, pr).
+	const queryTerms = new Map<string, string[]>();
+	for (const term of tokenize(query)) {
+		if (term.length < 2 || STOP_WORDS.has(term)) continue;
+		// "form" and "forms" are one term, so a query naming both does not count twice.
+		const spellings = singulars(term);
+		if (![...queryTerms.values()].some((known) => known.some((spelling) => spellings.includes(spelling)))) queryTerms.set(term, spellings);
+	}
 	if (queryTerms.size === 0) return [];
 	return skills.map((skill) => {
-		const nameTerms = new Set(tokenize(skill.name));
-		const descriptionTerms = new Set(tokenize(skill.description));
-		const matchedTerms = [...queryTerms].filter((term) => nameTerms.has(term) || descriptionTerms.has(term));
-		const nameMatches = matchedTerms.filter((term) => nameTerms.has(term)).length;
+		const nameTerms = new Set(tokenize(skill.name).flatMap(singulars));
+		const descriptionTerms = new Set(tokenize(skill.description).flatMap(singulars));
+		const matchedTerms = [...queryTerms.values()].filter((spellings) => spellings.some((term) => nameTerms.has(term) || descriptionTerms.has(term)));
+		const nameMatches = matchedTerms.filter((spellings) => spellings.some((term) => nameTerms.has(term))).length;
 		const score = matchedTerms.length + nameMatches * 2;
 		return { skill, score, matchedTerms: matchedTerms.length, nameMatches };
 	}).filter((match) => match.matchedTerms > 0)
