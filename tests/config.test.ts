@@ -300,6 +300,14 @@ test("/config shows tabs, toggles the selected item, reports a failed save and r
 	}
 });
 
+test("the screen renders with Pi's own Theme, whose methods need their object", () => {
+	initTheme("dark");
+	const theme = (globalThis as any)[Symbol.for("@earendil-works/pi-coding-agent:theme")];
+	assert.equal(theme.constructor.name, "Theme");
+	const view = new config.ConfigView([{ title: "Tools", items: [], toggle() {}, hint: "Hint", empty: "No tools" }], { requestRender() {}, done() {}, notify() {}, theme });
+	assert.match(plain(view.render(80)), /\[Tools\]/);
+});
+
 test("a long tab shows ten rows like /settings and scrolls with the selection", () => {
 	const items = Array.from({ length: 25 }, (_, index) => ({ label: `tool-${String(index).padStart(2, "0")}`, enabled: true }));
 	const view = new config.ConfigView([{ title: "Tools", items, toggle() {}, hint: "", empty: "" }], { requestRender() {}, done() {}, notify() {} });

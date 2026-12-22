@@ -284,11 +284,11 @@ export class ConfigView {
 	}
 
 	render(width: number): string[] {
-		const { fg, bold } = this.theme;
-		const tabs = this.tabs.map((tab, index) => index === this.index ? bold(fg("accent", `[${tab.title}]`)) : fg("dim", ` ${tab.title} `)).join(" ");
+		const theme = this.theme;
+		const tabs = this.tabs.map((tab, index) => index === this.index ? theme.bold(theme.fg("accent", `[${tab.title}]`)) : theme.fg("dim", ` ${tab.title} `)).join(" ");
 		const tab = this.tabs[this.index];
 		const [line] = this.border.render(width);
-		return [line, truncateToWidth(tabs, width), ...wrapTextWithAnsi(fg("dim", tab.hint), width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty]), line];
+		return [line, truncateToWidth(tabs, width), ...wrapTextWithAnsi(theme.fg("dim", tab.hint), width), "", ...(tab.items.length ? this.list.render(width) : [tab.empty]), line];
 	}
 
 	invalidate() { this.list.invalidate(); }
