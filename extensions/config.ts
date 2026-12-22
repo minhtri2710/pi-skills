@@ -216,7 +216,7 @@ const plainTheme: ViewTheme = { fg: (_color, text) => text, bold: (text) => text
 
 /**
  * Tabs of on/off lists: Tab and Shift+Tab switch tabs, typing filters, Enter or Space toggles, Esc closes.
- * Not Focusable: pi-tui 1.10.0's SettingsList does not forward focus to its search input, so there is nothing to hand
+ * Not Focusable: pi-tui 1.11.0's SettingsList does not forward focus to its search input, so there is nothing to hand
  * `focused` to. Implement Focusable here, forwarding to the list, once SettingsList forwards focus to its search input.
  */
 export class ConfigView {
