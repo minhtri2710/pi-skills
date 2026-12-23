@@ -133,7 +133,8 @@ const inRanges = (offset: number, ranges: readonly [number, number][]) => ranges
 
 /**
  * Pi expands `/skill:name` only at the start of a message. For each token after the first message character that names a known skill, this inserts
- * that skill's block at the token, skipping tokens inside fenced code blocks. undefined: nothing to add.
+ * that skill's block at the token, skipping tokens inside fenced code blocks. A known skill at the start stays for Pi, which ends its
+ * name at a space only: another whitespace character after it becomes one. undefined: nothing to change.
  */
 export async function expandSkillTokens(text: string, skills: ReadonlyMap<string, SkillRef>, loaded?: Set<string>) {
 	const fences = fencedRanges(text);
@@ -144,9 +145,11 @@ export async function expandSkillTokens(text: string, skills: ReadonlyMap<string
 		if (!skill) return;
 		try { blocks.set(name, await loadSkill(skill, Infinity)); } catch { return; }
 	}));
-	if (!blocks.size) return undefined;
+	const leading = /^\/skill:([\p{L}\p{N}_-]+)[^\S ]/u.exec(text)?.[1];
+	const source = leading !== undefined && skills.has(leading) ? text.replace(/\s/u, " ") : text;
+	if (!blocks.size) return source === text ? undefined : source;
 	for (const name of blocks.keys()) loaded?.add(name);
-	return text.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 || inRanges(offset, fences) ? token : blocks.get(name) ?? token);
+	return source.replace(SKILL_TOKEN, (token, name: string, offset: number) => offset === 0 || inRanges(offset, fences) ? token : blocks.get(name) ?? token);
 }
 
 const MAX_RESULTS = 8;

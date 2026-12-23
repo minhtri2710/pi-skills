@@ -539,3 +539,15 @@ test("/skills on reaches the real Pi system prompt with both the skill catalog a
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("a leading /skill: token followed by a line break reaches Pi with a space, which ends the name there", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-fixes-"));
+	try {
+		const { handlers } = await indexedSkill(directory);
+		const input = (text: string) => handlers.get("input")![0]({ type: "input", text, source: "interactive" }, {});
+		assert.deepEqual(await input("/skill:security-audit\ncheck this\nand that"), { action: "transform", text: "/skill:security-audit check this\nand that" });
+		assert.deepEqual(await input("/skill:unknown\ncheck this"), { action: "continue" });
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
