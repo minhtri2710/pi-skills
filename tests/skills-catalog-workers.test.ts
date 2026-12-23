@@ -4,7 +4,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import skillsCatalog from "../extensions/skills-catalog.ts";
@@ -241,6 +243,36 @@ test("a skill too long for the budget is cut, and the other queries keep their b
 		}
 		const many = Array.from({ length: 10 }, (_, index) => ({ name: "skill" + index, description: "topic", filePath: skills[1]!.filePath }));
 		assert.equal((await searchSkills({ queries: many.map((skill) => skill.name) }, many)).structured.matches.length, 10);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a worker gets a whole skill_search page of a skill in a three-byte script, or of very short lines", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-bytes-"));
+	try {
+		const filePath = join(directory, "tutorial.md");
+		const extension = workerSkillsExtension(() => [{ name: "tutorial", description: "example", filePath }]);
+		for (const body of ["步骤示例".repeat(6500), "ab\n".repeat(9000)]) {
+			await writeFile(filePath, body);
+			const faux = fauxProvider(), models = createModels(), registry = createRegistry();
+			models.setProvider(faux.provider);
+			registry.install(extension);
+			let received = "";
+			faux.setResponses([
+				fauxAssistantMessage(fauxToolCall("skill_search", { skill: "tutorial" }), { stopReason: "toolUse" }),
+				(context) => { received = JSON.stringify(context.messages.filter((message) => message.role === "toolResult")); return fauxAssistantMessage("done"); },
+			]);
+			const harness = await Harness.open(new MemoryStorage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd: directory }) }, BACKGROUND_CONTEXT);
+			harness.resume();
+			try {
+				const model = faux.getModel();
+				const worker = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [extension] } }, BACKGROUND_CONTEXT);
+				assert.equal((await (await worker.submit({ type: "input", content: "go" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
+			} finally { await harness.close(BACKGROUND_CONTEXT); }
+			assert.match(received, /Continue: skill_search .*<\/skill>/);
+			assert.doesNotMatch(received, /Output truncated/);
+		}
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}

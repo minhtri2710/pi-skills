@@ -368,6 +368,8 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 		description: SKILL_SEARCH_DESCRIPTION,
 		parameters: skillSearchParameters,
 		structuredOutputSchema: skillSearchOutput,
+		// searchSkills bounds the result in characters, each at most three UTF-8 bytes; the Harness must not cut it again.
+		outputLimits: { maxBytes: MAX_RESULT_CHARS * 3, maxLines: MAX_RESULT_CHARS },
 		replay: "safe",
 		async execute(args) {
 			const { text, structured, details } = await searchSkills(args, getSkills());
