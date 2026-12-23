@@ -1,12 +1,29 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, type EditorComponent } from "@earendil-works/pi-tui";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
-import { expandSkillTokens, findAutoloadSkill, getAutoloadedSkills, getLastState, loadSkill, registerWorkerSkills, searchSkills, SKILL_AUTOLOAD, SKILL_CATALOG_HINT, SKILL_SEARCH_DESCRIPTION, SKILL_SEARCH_HINT, skillSearchParameters, skillSearchOutput, STATE_ENTRY } from "./skills-catalog-core.ts";
+import {
+	expandSkillTokens,
+	findAutoloadSkill,
+	getAutoloadedSkills,
+	getLastState,
+	loadSkill,
+	registerWorkerSkills,
+	searchSkills,
+	SKILL_AUTOLOAD,
+	SKILL_CATALOG_HINT,
+	SKILL_SEARCH_DESCRIPTION,
+	SKILL_SEARCH_HINT,
+	skillSearchParameters,
+	skillSearchOutput,
+	STATE_ENTRY
+} from "./skills-catalog-core.ts";
 
 /** What Pi's editor offers beyond the EditorComponent contract; `tryTriggerAutocomplete` is private in its types. */
 type AutocompleteEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; tryTriggerAutocomplete(): void };
 
-const isAutocompleteEditor = (editor: EditorComponent): editor is AutocompleteEditor => ["getCursor", "getLines", "isShowingAutocomplete", "tryTriggerAutocomplete"].every((method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
+const isAutocompleteEditor = (editor: EditorComponent): editor is AutocompleteEditor =>
+	["getCursor", "getLines", "isShowingAutocomplete", "tryTriggerAutocomplete"].every((
+		method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
 
 function findSlashToken(text: string) {
 	const token = text.match(/\/[^\s]*$/u)?.[0];

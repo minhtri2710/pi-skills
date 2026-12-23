@@ -1,4 +1,16 @@
-import { CONFIG_DIR_NAME, DefaultPackageManager, DynamicBorder, getAgentDir, getSettingsListTheme, parseFrontmatter, SettingsManager, type ExtensionAPI, type PackageSource, type PathMetadata, type ResolvedResource } from "@earendil-works/pi-coding-agent";
+import {
+	CONFIG_DIR_NAME,
+	DefaultPackageManager,
+	DynamicBorder,
+	getAgentDir,
+	getSettingsListTheme,
+	parseFrontmatter,
+	SettingsManager,
+	type ExtensionAPI,
+	type PackageSource,
+	type PathMetadata,
+	type ResolvedResource
+} from "@earendil-works/pi-coding-agent";
 import { writeFileAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { Key, matchesKey, SettingsList, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
@@ -35,7 +47,16 @@ export async function loadResources({ cwd, agentDir, projectTrusted }: Where) {
 	if (unreadable.length) throw new Error(unreadable.map(({ error }) => error.message).join("; "));
 	const resolved = await new DefaultPackageManager({ cwd, agentDir, settingsManager, commandOutput: "capture" }).resolve(async () => "skip");
 	const saved = (resource: ResolvedResource) => resource.metadata.scope !== "temporary";
-	const skills = await Promise.all(resolved.skills.filter(saved).map(async (resource): Promise<ResourceItem> => ({ type: "skills", path: resource.path, enabled: resource.enabled, metadata: resource.metadata, ...await skillLabel(resource.path) })));
+	const skills = await Promise.all(
+		resolved.skills
+			.filter(saved)
+			.map(async (resource): Promise<ResourceItem> => ({
+				type: "skills",
+				path: resource.path,
+				enabled: resource.enabled,
+				metadata: resource.metadata,
+				...await skillLabel(resource.path)
+			})));
 	const roots = resolved.extensions.map((resource) => resource.metadata.packageRoot);
 	const extensions = resolved.extensions.filter(saved).map((resource): ResourceItem => {
 		const root = resource.metadata.packageRoot;
@@ -97,7 +118,11 @@ async function writeResource(settingsManager: SettingsManager, item: ResourceIte
 		return candidates.some((candidate) => normalize(value) === normalize(candidate) || resolve(base, value) === resolve(base, candidate));
 	};
 	// An empty package filter turns the whole package off; "+path" alone would turn all of it on, so the other files are excluded first.
-	const mark = (list: string[], pattern: string, emptyMeansOff: boolean) => [...(emptyMeansOff && list.length === 0 ? ["!**"] : []), ...list.filter((entry) => !/^[!+-]/.test(entry) || !same(entry, pattern)), `${enabled ? "+" : "-"}${pattern}`];
+	const mark = (list: string[], pattern: string, emptyMeansOff: boolean) => [
+		...(emptyMeansOff && list.length === 0 ? ["!**"] : []),
+		...list.filter((entry) => !/^[!+-]/.test(entry) || !same(entry, pattern)),
+		`${enabled ? "+" : "-"}${pattern}`
+	];
 	const base = item.metadata.baseDir ?? (item.metadata.origin === "top-level" ? (project ? join(cwd, CONFIG_DIR_NAME) : agentDir) : dirname(item.path));
 	if (item.metadata.origin === "top-level") {
 		const pattern = item.metadata.source === "builtin" || item.path.startsWith("builtin:") ? item.path : relative(base, item.path);
@@ -248,7 +273,13 @@ export class ConfigView {
 
 	build() {
 		const tab = this.tabs[this.index];
-		const items = tab.items.map((item, position) => ({ id: String(position), label: sanitizeText(item.label), description: item.description ? sanitizeText(item.description) : undefined, currentValue: item.enabled ? "on" : "off", values: ["on", "off"] }));
+		const items = tab.items.map((item, position) => ({
+			id: String(position),
+			label: sanitizeText(item.label),
+			description: item.description ? sanitizeText(item.description) : undefined,
+			currentValue: item.enabled ? "on" : "off",
+			values: ["on", "off"]
+		}));
 		return this.list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(), (id, value) => this.change(tab, id, value), () => this.done(), { enableSearch: true });
 	}
 

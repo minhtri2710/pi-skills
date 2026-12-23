@@ -96,7 +96,8 @@ export const SKILL_CATALOG_HINT = "Use skill_search for matching specialized ins
 type SkillRef = { name: string; filePath: string };
 const TRUNCATED = "\n[Skill content truncated.]";
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const skillBlock = (skill: SkillRef, body: string) => `<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${escapeAttribute(dirname(skill.filePath))}.\n\n${body}\n</skill>`;
+const skillBlock = (skill: SkillRef, body: string) =>
+	`<skill name="${escapeAttribute(skill.name)}" location="${escapeAttribute(skill.filePath)}">\nReferences are relative to ${escapeAttribute(dirname(skill.filePath))}.\n\n${body}\n</skill>`;
 
 export async function loadSkill(skill: SkillRef, maxChars = 24_000) {
 	const body = stripFrontmatter(await readFile(skill.filePath, "utf8"));
@@ -233,7 +234,9 @@ function unknownSkill(name: string, visible: readonly SkillInfo[]) {
 export async function searchSkills(params: Type.Static<typeof skillSearchParameters>, skills: readonly SearchableSkill[]) {
 	const visible = skills.filter(skill => !skill.disableModelInvocation);
 	const exact = params.skill ? params : undefined;
-	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact) throw new Error('Use either queries (an array: {"queries": ["pdf forms"]}) or skill (an exact name) with optional reference and offset, not both');
+	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact)
+		throw new Error(
+			'Use either queries (an array: {"queries": ["pdf forms"]}) or skill (an exact name) with optional reference and offset, not both');
 	const { ranked, best } = params.queries ? mergeMatches(params.queries, visible)
 		: { ranked: visible.filter(s => s.name === params.skill).map(skill => ({ skill, score: 0 })), best: 1 };
 	if (exact && ranked.length > 1) throw new Error(`Ambiguous skill "${params.skill}": several skills have that name`);
@@ -313,7 +316,10 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 /** The custom message type of an autoloaded skill, and the hint a prompt without the skill catalog gets about skill_search. */
 export const SKILL_AUTOLOAD = "skill-autoload";
 export const SKILL_SEARCH_HINT = "Use skill_search to find and load specialized skill instructions when the task clearly matches an installed skill.";
-export const SKILL_SEARCH_DESCRIPTION = "Search and load skills with queries, an array of search texts ({\"queries\": [\"pdf forms\"]}). Matches include content and references. Read one with skill (exact name), optional reference (listed path) and offset (nextOffset to continue).";
+export const SKILL_SEARCH_DESCRIPTION =
+	"Search and load skills with queries, an array of search texts ({\"queries\": [\"pdf forms\"]}). Matches include" +
+		" content and references. Read one with skill (exact name), optional reference (listed path) and offset" +
+		" (nextOffset to continue).";
 
 export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
 const HINT_SECTION = "skill_search";
@@ -372,7 +378,9 @@ function withPreload(messages: RequestMessages, block: string) {
 }
 
 /**
- * The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode).
+ * The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search
+ * tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model
+ * (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode).
  * While the hint shows, the skill the worker's task matches (findAutoloadSkill, as the main session autoloads one) leads its first user message in every request: workers rarely search on their own.
  */
 export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[]) {
