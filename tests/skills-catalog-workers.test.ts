@@ -277,3 +277,20 @@ test("a worker gets a whole skill_search page of a skill in a three-byte script,
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("more queries than the budget has room for return the first ones' matches, and an empty skill keeps its place", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-many-"));
+	try {
+		const skill = async (name: string, body: string) => { const filePath = join(directory, name + ".md"); await writeFile(filePath, body); return { name, description: "topic", filePath }; };
+		const many = await Promise.all(Array.from({ length: 150 }, (_, index) => skill("skill" + index, "Body text. ".repeat(100))));
+		const queries = many.map((item) => item.name);
+		const { text, structured } = await searchSkills({ queries }, many);
+		const found = structured.matches.map((match) => match.name);
+		assert.ok(found.length > 8 && text.length <= 24_000, found.length + " matches, " + text.length + " characters");
+		assert.deepEqual(found, queries.slice(0, found.length));
+		const mixed = [await skill("long", "x".repeat(25_000)), await skill("empty", ""), await skill("short", "Short body.")];
+		assert.deepEqual((await searchSkills({ queries: ["long", "empty", "short"] }, mixed)).structured.matches.map((match) => match.name), ["long", "empty", "short"]);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

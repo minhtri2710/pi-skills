@@ -240,7 +240,7 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 	if (exact && !ranked.length) throw new Error(unknownSkill(params.skill!, visible));
 	const matches: Type.Static<typeof skillSearchOutput>["matches"] = [];
 	const blocks: string[] = [];
-	const pages: { best: boolean; size: number; write(limit: number): number | undefined }[] = [];
+	const pages: { best: boolean; least: number; size: number; write(limit: number): number | undefined }[] = [];
 	let cut = false;
 	for (const [index, { skill, score }] of ranked.slice(0, Math.max(MAX_RESULTS, best)).entries()) {
 		const { name, description, filePath } = skill;
@@ -259,12 +259,16 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 		const ref = { name, filePath: path };
 		const continuation = (next: number) => TRUNCATED + "\nContinue: skill_search " + JSON.stringify({ skill: name, reference, offset: next });
 		const roomOf = (limit: number, inventory: string) => limit - skillBlock(ref, inventory + continuation(body.length)).length;
+		// A reference list too long for a shared budget is left to the read of that one skill.
+		const elsewhere = refs.length ? "\nReferences: listed by skill_search " + JSON.stringify({ skill: name }) : "";
+		// What a block takes beside its body: the separator after it, and the one a cut block before it did not count.
+		const beside = (inventory: string) => -roomOf(0, inventory) + 2 * SEPARATOR.length;
 		pages.push({
 			best: index < best,
-			size: skillBlock(ref, body.slice(offset) + listed + continuation(body.length)).length + SEPARATOR.length,
+			least: beside(elsewhere) + 2,
+			size: beside(listed) + body.length - offset,
 			write(limit) {
-				// A reference list too long for a shared budget is left to the read of that one skill.
-				const inventory = exact || roomOf(limit, listed) >= 2 ? listed : "\nReferences: listed by skill_search " + JSON.stringify({ skill: name });
+				const inventory = exact || roomOf(limit, listed) >= 2 ? listed : elsewhere;
 				const room = roomOf(limit, inventory);
 				if (room < 2) return undefined;
 				const part = page(body, offset, room);
@@ -277,13 +281,19 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 		});
 	}
 	// The most room one best match gets: what the shorter ones leave, in equal parts for the longer ones.
-	const sizes = pages.filter((item) => item.best).map((item) => item.size).sort((left, right) => left - right);
-	let share = MAX_RESULT_CHARS, unclaimed = MAX_RESULT_CHARS;
-	for (const [index, size] of sizes.entries()) {
-		share = Math.floor(unclaimed / (sizes.length - index));
-		if (size > share) break;
-		unclaimed -= size;
-	}
+	const shareOf = (items: typeof pages) => {
+		const sizes = items.filter((item) => item.best).map((item) => item.size).sort((left, right) => left - right);
+		let share = MAX_RESULT_CHARS, unclaimed = MAX_RESULT_CHARS;
+		for (const [index, size] of sizes.entries()) {
+			share = Math.floor(unclaimed / (sizes.length - index));
+			if (size > share) break;
+			unclaimed -= size;
+		}
+		return share;
+	};
+	let share = shareOf(pages);
+	// With more queries than there is room for, the last ones' matches go until each one left has room for some text.
+	while (pages.length > 1 && pages.some((item) => item.best && Math.min(item.least, item.size) > share)) { pages.pop(); share = shareOf(pages); }
 	let remaining = MAX_RESULT_CHARS;
 	for (const [index, item] of pages.entries()) {
 		if (cut && !item.best) break;

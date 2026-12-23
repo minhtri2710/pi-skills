@@ -32,7 +32,7 @@ Each match returns its name, description and `filePath`; a caller that gets only
 
 Search and automatic matching use word overlap, not semantic embeddings; a plural matches its singular, and single letters and common small words are ignored. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input.
 
-Combined `skill_search` output is limited to 24,000 characters across returned skills. Each query's best match gets a share of it: a skill longer than its share is cut, with the call that reads on.
+Combined `skill_search` output is limited to 24,000 characters across returned skills. Each query's best match gets a share of it: a skill longer than its share is cut, with the call that reads on. With more queries than there is room for (some dozens), only the first ones' matches are returned.
 
 ## Workers
 
