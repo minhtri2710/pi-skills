@@ -40,7 +40,7 @@ While this extension is loaded, durable workers (pi-swarm workers, pi-teamwork t
 
 It is offered, not forced: pi-teamwork's built-in roles and project orchestrator, and `run_workflow` agents that name no `tools`, get it by default; a custom pi-teamwork role or a task or agent with its own `tools` gets it only when it lists `skill_search`. While a worker is offered the tool, the one skill its task (its first message) matches by the main session's autoload rules leads that message in every request of its conversation, its SKILL.md cut at 12000 characters and chosen once per conversation, so the prompt cache prefix does not move.
 
-It registers through pi-durable-shared's worker-extension registry and is withdrawn when the session shuts down. On `/reload` it stays registered for 5 seconds: the reloaded instance's registration replaces it without a gap, and when the reload disabled this extension, it is withdrawn once that time passes.
+It registers through pi-durable-shared's worker-extension registry and is withdrawn when the session shuts down. On `/reload` it stays registered for a minute: the reloaded instance's registration replaces it without a gap, and when the reload disabled this extension, it is withdrawn once that time passes.
 
 ## Working on pi-config
 
