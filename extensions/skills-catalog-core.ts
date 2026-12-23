@@ -150,6 +150,8 @@ export async function expandSkillTokens(text: string, skills: ReadonlyMap<string
 }
 
 const MAX_RESULTS = 8;
+/** The most characters one search returns, all its skills together. */
+const MAX_RESULT_CHARS = 24_000;
 const SEPARATOR = "\n\n";
 const NO_MATCH = "No matching skills found.";
 export type SearchableSkill = { name: string; description: string; filePath: string; disableModelInvocation?: boolean };
@@ -169,7 +171,8 @@ function mergeMatches<T extends SkillInfo>(queries: readonly string[], skills: r
 			if (match.score > (merged.get(match.skill.name)?.score ?? 0)) merged.set(match.skill.name, match);
 		}
 	}
-	return [...merged.values()];
+	// The best matches come first, one for each query unless queries share it.
+	return { ranked: [...merged.values()], best: new Set(rankings.flatMap((ranking) => ranking.slice(0, 1).map((match) => match.skill.name))).size };
 }
 
 export const skillSearchParameters = Type.Object({
@@ -228,14 +231,15 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 	const visible = skills.filter(skill => !skill.disableModelInvocation);
 	const exact = params.skill ? params : undefined;
 	if (params.queries ? exact || params.reference !== undefined || params.offset !== undefined : !exact) throw new Error('Use either queries (an array: {"queries": ["pdf forms"]}) or skill (an exact name) with optional reference and offset, not both');
-	const ranked = params.queries ? mergeMatches(params.queries, visible).slice(0, MAX_RESULTS)
-		: visible.filter(s => s.name === params.skill).map(skill => ({ skill, score: 0 }));
+	const { ranked, best } = params.queries ? mergeMatches(params.queries, visible)
+		: { ranked: visible.filter(s => s.name === params.skill).map(skill => ({ skill, score: 0 })), best: 1 };
 	if (exact && ranked.length > 1) throw new Error(`Ambiguous skill "${params.skill}": several skills have that name`);
 	if (exact && !ranked.length) throw new Error(unknownSkill(params.skill!, visible));
 	const matches: Type.Static<typeof skillSearchOutput>["matches"] = [];
 	const blocks: string[] = [];
-	let remaining = 24_000;
-	for (const { skill, score } of ranked) {
+	const pages: { best: boolean; size: number; write(limit: number): number | undefined }[] = [];
+	let cut = false;
+	for (const [index, { skill, score }] of ranked.slice(0, Math.max(MAX_RESULTS, best)).entries()) {
 		const { name, description, filePath } = skill;
 		const reference = exact?.reference, offset = exact?.offset ?? 0;
 		const paths = offset && !reference ? new Map<string, string>() : await references(skill).catch(error => { if (exact) throw error; return new Map<string, string>(); });
@@ -248,20 +252,45 @@ export async function searchSkills(params: Type.Static<typeof skillSearchParamet
 			if (!reference) body = stripFrontmatter(body);
 		} catch (error) { if (exact) throw error; continue; }
 		const refs = offset || reference ? [] : [...paths.keys()].sort();
-		const inventory = refs.length ? "\nReferences: " + refs.join(", ") : "";
+		const listed = refs.length ? "\nReferences: " + refs.join(", ") : "";
 		const ref = { name, filePath: path };
 		const continuation = (next: number) => TRUNCATED + "\nContinue: skill_search " + JSON.stringify({ skill: name, reference, offset: next });
-		const room = remaining - skillBlock(ref, inventory + continuation(body.length)).length;
-		if (room < 2) {
+		const roomOf = (limit: number, inventory: string) => limit - skillBlock(ref, inventory + continuation(body.length)).length;
+		pages.push({
+			best: index < best,
+			size: skillBlock(ref, body.slice(offset) + listed + continuation(body.length)).length + SEPARATOR.length,
+			write(limit) {
+				// A reference list too long for a shared budget is left to the read of that one skill.
+				const inventory = exact || roomOf(limit, listed) >= 2 ? listed : "\nReferences: listed by skill_search " + JSON.stringify({ skill: name });
+				const room = roomOf(limit, inventory);
+				if (room < 2) return undefined;
+				const part = page(body, offset, room);
+				const block = skillBlock(ref, part.content + inventory + (part.nextOffset ? continuation(part.nextOffset) : ""));
+				blocks.push(block);
+				matches.push({ name, description, filePath: path, score, ...part, ...(reference ? { reference } : {}), ...(refs.length ? { references: refs } : {}) });
+				if (part.nextOffset) cut = true;
+				return block.length + SEPARATOR.length;
+			},
+		});
+	}
+	// The most room one best match gets: what the shorter ones leave, in equal parts for the longer ones.
+	const sizes = pages.filter((item) => item.best).map((item) => item.size).sort((left, right) => left - right);
+	let share = MAX_RESULT_CHARS, unclaimed = MAX_RESULT_CHARS;
+	for (const [index, size] of sizes.entries()) {
+		share = Math.floor(unclaimed / (sizes.length - index));
+		if (size > share) break;
+		unclaimed -= size;
+	}
+	let remaining = MAX_RESULT_CHARS;
+	for (const [index, item] of pages.entries()) {
+		if (cut && !item.best) break;
+		const reserved = pages.slice(index + 1).reduce((sum, other) => sum + (other.best ? Math.min(other.size, share) : 0), 0);
+		const used = item.write(remaining - reserved);
+		if (used === undefined) {
 			if (!blocks.length) throw new Error("Skill reference index exceeds the response budget");
 			break;
 		}
-		const part = page(body, offset, room);
-		const block = skillBlock(ref, part.content + inventory + (part.nextOffset ? continuation(part.nextOffset) : ""));
-		blocks.push(block);
-		matches.push({ name, description, filePath: path, score, ...part, ...(reference ? { reference } : {}), ...(refs.length ? { references: refs } : {}) });
-		remaining -= block.length + SEPARATOR.length;
-		if (part.nextOffset) break;
+		remaining -= used;
 	}
 	const metadata = matches.map(({ name, description, filePath, score }) => ({ name, description, filePath, score }));
 	const skillReads = matches.map(({ name, reference }): { name: string } | { name: string; reference: string } => reference ? { name, reference } : { name });

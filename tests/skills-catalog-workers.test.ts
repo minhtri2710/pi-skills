@@ -222,3 +222,26 @@ test("every request of a worker conversation carries the same skill block, also 
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test("a skill too long for the budget is cut, and the other queries keep their best match, whatever the order", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-skills-budget-"));
+	try {
+		const skills = ["alpha", "beta", "gamma"].map((name) => ({ name, description: "topic", filePath: join(directory, name + ".md") }));
+		await writeFile(skills[0]!.filePath, "a".repeat(25_000));
+		await writeFile(skills[1]!.filePath, "Short beta.");
+		await writeFile(skills[2]!.filePath, "g".repeat(25_000));
+		for (const queries of [["alpha", "beta", "gamma"], ["beta", "gamma", "alpha"], ["gamma", "alpha", "beta"]]) {
+			const { text, structured } = await searchSkills({ queries }, skills);
+			assert.deepEqual(structured.matches.map((match) => match.name), queries);
+			assert.ok(text.length <= 24_000 && text.length > 23_000, String(text.length));
+			const of = (name: string) => structured.matches.find((match) => match.name === name)!;
+			assert.equal(of("beta").content, "Short beta.");
+			assert.equal(of("beta").nextOffset, undefined);
+			for (const name of ["alpha", "gamma"]) assert.ok(of(name).nextOffset! > 11_000, name);
+		}
+		const many = Array.from({ length: 10 }, (_, index) => ({ name: "skill" + index, description: "topic", filePath: skills[1]!.filePath }));
+		assert.equal((await searchSkills({ queries: many.map((skill) => skill.name) }, many)).structured.matches.length, 10);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
