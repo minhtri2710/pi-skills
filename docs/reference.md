@@ -20,7 +20,7 @@ The user-wide `mcp.json` is in Pi's agent folder, so it follows `PI_CODING_AGENT
 
 At the start of a message, `/` opens Pi's own command menu. Later in a message, type ` /` and part of a name to filter skill names, then pick one to insert `/skill:name`.
 
-A `/skill:name` written after ordinary text is expanded as if it began the message, but a message that starts with `/` is left to Pi: no `/skill:` mention in it is expanded.
+A `/skill:name` written after ordinary text is expanded as if it began the message, and so is one after a leading `/skill:name`, which Pi expands itself. A message that starts with any other `/` command is left to Pi: no `/skill:` mention in it is expanded.
 
 Skills with `disable-model-invocation: true` are excluded from model-facing skill lists, but remain available for explicit `/skill:name` calls.
 
