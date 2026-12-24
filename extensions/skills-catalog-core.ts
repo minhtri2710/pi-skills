@@ -75,10 +75,29 @@ export function isExplicitSkillInvocation(prompt: string) {
 	return prompt.matchAll(SKILL_TOKEN).next().done === false || prompt.includes('<skill name="');
 }
 
+/** How many consecutive words must hold the words that autoload a skill: scattered ones meet by chance. */
+const AUTOLOAD_WINDOW = 4;
+/** In a prompt of more words than this, one word of a skill's name beside a description word still meets by chance. */
+const AUTOLOAD_SHORT_PROMPT = 30;
+
+/** The prompt's words. A path or a fenced block names files and code, not a request: it keeps words apart and adds none. */
+function autoloadWords(prompt: string) {
+	let text = "", end = 0;
+	for (const [start, stop] of fencedRanges(prompt)) {
+		text += prompt.slice(end, start) + " /".repeat(AUTOLOAD_WINDOW) + " ";
+		end = stop;
+	}
+	return (text + prompt.slice(end)).split(/\s+/).flatMap((chunk) => /[/\\]/.test(chunk) ? [""] : tokenize(chunk));
+}
+
 export function findAutoloadSkill<T extends SkillInfo>(prompt: string, skills: readonly T[]) {
 	if (isExplicitSkillInvocation(prompt) || prompt.trimStart().startsWith("/")) return undefined;
-	// Description words alone ("config", "file", "fix") match too many prompts; a name hit ties the prompt to the skill.
-	return matchSkills(prompt, skills).find((candidate) => candidate.matchedTerms >= 2 && candidate.nameMatches > 0);
+	const words = autoloadWords(prompt);
+	const windows = words.map((_word, index) => words.slice(index, index + AUTOLOAD_WINDOW).join(" "));
+	// Description words alone ("config", "file", "fix") match too many prompts; name words tie the prompt to the skill.
+	const nameWords = words.length > AUTOLOAD_SHORT_PROMPT ? 2 : 1;
+	const tied = (match: { matchedTerms: number; nameMatches: number }) => match.matchedTerms >= 2 && match.nameMatches >= nameWords;
+	return matchSkills(prompt, skills).find((candidate) => tied(candidate) && windows.some((window) => matchSkills(window, [candidate.skill]).some(tied)));
 }
 
 export function stripFrontmatter(content: string) {

@@ -28,9 +28,9 @@ Skills with `disable-model-invocation: true` are excluded from model-facing skil
 
 When the catalog is hidden, Pi can call `skill_search` with `queries`, a list of phrasings or skill names, to match installed skill names and descriptions and load `SKILL.md` content. Each query is ranked on its own and the results merge rank by rank, so every query keeps its best match; a skill several queries match appears once.
 
-Each match returns its name, description and `filePath`; a caller that gets only the structured matches (as from code mode) reads the chosen skill's `filePath`. A normal prompt matching at least two non-generic words (including at least one word in the skill name) also loads the top matching skill as a hidden session message.
+Each match returns its name, description and `filePath`; a caller that gets only the structured matches (as from code mode) reads the chosen skill's `filePath`. A normal prompt that names a skill closely enough (see below) also loads the top matching skill as a hidden session message.
 
-Search and automatic matching use word overlap, not semantic embeddings; a plural matches its singular, and single letters and common small words are ignored. Automatic loading requires at least two matching terms (with at least one in the skill name) and does not run for slash-command input.
+Search and automatic matching use word overlap, not semantic embeddings; a plural matches its singular, and single letters and common small words are ignored. Automatic loading requires at least two matching terms, at least one in the skill name, within four consecutive words; in a prompt of more than 30 words, two of them in the skill name. Words in paths, URLs and fenced code blocks do not count, and it does not run for slash-command input. It errs towards loading nothing: a skill with a one-word name is not autoloaded by a long prompt, so name it with `/skill:name`.
 
 Combined `skill_search` output is limited to 24,000 characters across returned skills. Each query's best match gets a share of it: a skill longer than its share is cut, with the call that reads on. With more queries than there is room for (some dozens), only the first ones' matches are returned.
 

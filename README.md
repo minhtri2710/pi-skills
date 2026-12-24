@@ -47,7 +47,7 @@ Press Tab to change tabs, type to filter, press Enter to switch an item (Space w
 ## Good to know
 
 - **The skill list is hidden as soon as you install.** `/skills on` brings it back for the session.
-- **Search matches words, not meaning.** A skill loads by itself only when at least two words of your message match it, one of them in its name.
+- **Search matches words, not meaning.** A skill loads by itself only when two words close together in your message match it, one of them in its name (in a long message, both).
 - **Tool switches last for the session.** They are not a safety lock: other extensions can switch tools too.
 - **MCP "on" means enabled**, not connected. Use Pi's `/mcp` to see connections.
 

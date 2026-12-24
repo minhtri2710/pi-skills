@@ -54,6 +54,19 @@ test("skill matching ranks name hits and avoids generic one-word autoloads", () 
 	assert.equal(isExplicitSkillInvocation("audit security vulnerabilities"), false);
 });
 
+test("scattered words, paths and fenced blocks autoload nothing; a skill asked for by name still loads", () => {
+	const browser = [{ name: "agent-browser", description: "Browser automation CLI for AI agents. Use when the user needs to interact with websites, navigate pages, fill forms, test web apps, or use cloud browsers." }];
+	const loads = (prompt: string) => findAutoloadSkill(prompt, browser)?.skill.name === "agent-browser";
+	assert.equal(loads("so sánh agent cua Pi voi browser cua Antigravity"), false);
+	const review = "I reviewed all 14 packages again. Antigravity has a browser subagent and custom agents in `.agents/agents/*.md`, " +
+		"nesting more than one level, cloud remote agents, MCP apps and hooks, while our teamwork package runs every worker in place in the current directory.";
+	assert.equal(loads(review), false);
+	assert.equal(loads(`${review} Now use agent-browser to check the page.`), true);
+	assert.equal(loads("use agent-browser to open the page"), true);
+	assert.equal(loads("read docs/browser agents/list.md"), false);
+	assert.equal(loads("why does this fail\n```\nbrowser agent\n```"), false);
+});
+
 test("frontmatter is removed without changing the skill instructions", () => {
 	assert.equal(stripFrontmatter("---\nname: x\ndescription: y\n---\n\n# Instructions\nDo the work."), "# Instructions\nDo the work.");
 	assert.equal(stripFrontmatter("\uFEFF---\r\nname: x\r\n---\r\nBody"), "Body");
