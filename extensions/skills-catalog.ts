@@ -108,14 +108,6 @@ export default function skillsCatalog(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("context_with_system", (event) => {
-		if (catalogEnabled) return;
-		for (const message of event.messages) {
-			if (message.role === "system" && message.sections?.skills) message.sections.skills = null;
-		}
-		return { messages: event.messages };
-	});
-
 	function restoreState(ctx: ExtensionContext) {
 		const branch = ctx.sessionManager.getBranch();
 		catalogEnabled = getLastState(branch);
