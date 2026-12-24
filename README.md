@@ -18,10 +18,8 @@ A *skill* is a folder of instructions for one kind of task. An *extension* adds 
 You need Pi 1.11 or newer, Node 22.18 or newer, and a model you are signed in to.
 
 ```sh
-pi install https://github.com/minhtri2710/pi-skills
+pi install https://github.com/minhtri2710/pi-config
 ```
-
-The repository is called `pi-skills`.
 
 Restart Pi.
 
