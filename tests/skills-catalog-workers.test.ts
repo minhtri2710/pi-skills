@@ -146,21 +146,44 @@ test("after a reload the worker extension is withdrawn unless a next instance re
 
 /**
  * Runs `tasks` as successive inputs of one durable worker conversation whose skill_search extension sees `getSkills`,
- * offering the tools `tools`, and returns the messages of each model request.
+ * offering the tools `tools`, and returns the messages of each model request. With `restart`, the runtime is closed and
+ * what the extension held in memory is dropped before each task but the first; `calls` are tool calls the model makes
+ * first.
  */
-async function workerRequests(getSkills: () => readonly SearchableSkill[], tools: string[], tasks: string[]) {
+async function workerRequests(getSkills: () => readonly SearchableSkill[], tools: string[], tasks: string[], { restart = false, calls = [] as ReturnType<typeof fauxToolCall>[] } = {}) {
 	const faux = fauxProvider(), model = faux.getModel(), sessionId = `memory-${crypto.randomUUID()}`;
+	const sessionDir = restart ? await mkdtemp(join(tmpdir(), "pi-skills-store-")) : "";
 	const requests: any[][] = [];
-	faux.setResponses(tasks.map(() => (context: any) => { requests.push(structuredClone(context.messages)); return fauxAssistantMessage("done"); }) as never);
+	const answer = (message: ReturnType<typeof fauxAssistantMessage>) => (context: any) => { requests.push(structuredClone(context.messages)); return message; };
+	faux.setResponses([...calls.map((call) => answer(fauxAssistantMessage(call, { stopReason: "toolUse" }))), ...tasks.map(() => answer(fauxAssistantMessage("done")))] as never);
 	const registry = { getAll: () => [model], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple };
-	const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: registry } as any;
-	const runtime = await getDurableRuntime(ctx, "pi-config-test", [workerSkillsExtension(getSkills)]);
+	const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => sessionDir }, modelRegistry: registry } as any;
+	const open = (extension = workerSkillsExtension) => getDurableRuntime(ctx, "pi-config-test", [extension(getSkills)]);
 	try {
-		const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, tools: tools.map((name) => ({ name })) as never } }, BACKGROUND_CONTEXT);
-		for (const content of tasks) assert.equal((await (await worker.submit({ type: "input", content }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
-	} finally { await closeDurableRuntime(ctx, "pi-config-test"); }
-	assert.equal(requests.length, tasks.length);
+		let runtime = await open();
+		let worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, tools: tools.map((name) => ({ name })) as never } }, BACKGROUND_CONTEXT);
+		for (const [index, content] of tasks.entries()) {
+			if (restart && index > 0) {
+				await closeDurableRuntime(ctx, "pi-config-test");
+				const globals = globalThis as Record<symbol, unknown>;
+				for (const key of Object.getOwnPropertySymbols(globals)) if (Symbol.keyFor(key)?.startsWith("pi-config.")) delete globals[key];
+				const fresh = "../extensions/skills-catalog-core.ts?restart=" + crypto.randomUUID();
+				runtime = await open(((await import(fresh)) as typeof import("../extensions/skills-catalog-core.ts")).workerSkillsExtension);
+				worker = (await runtime.harness.conversation(worker.id, BACKGROUND_CONTEXT))!;
+			}
+			assert.equal((await (await worker.submit({ type: "input", content }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
+		}
+	} finally {
+		await closeDurableRuntime(ctx, "pi-config-test");
+		if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
+	}
+	assert.equal(requests.length, calls.length + tasks.length);
 	return requests;
+}
+
+/** Each request begins with the messages of the one before it, unchanged. */
+function assertEarlierUnchanged(requests: any[][]) {
+	for (const [index, request] of requests.slice(1).entries()) assert.deepEqual(request.slice(0, requests[index]!.length), requests[index], "request " + (index + 2));
 }
 
 const skillBlocks = (messages: any[]) => JSON.stringify(messages).match(/<skill name=/g)?.length ?? 0;
@@ -206,6 +229,7 @@ test("a worker whose first request comes before the main session's skills are kn
 		const [first, second] = await workerRequests(() => { const seen = current; current = skills; return seen; }, ["skill_search"], ["audit security vulnerabilities in the login handler", "now check the logout handler"]);
 		assert.equal(skillBlocks(first!), 0);
 		assert.equal(skillBlocks(second!), 1);
+		assertEarlierUnchanged([first!, second!]);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
@@ -220,6 +244,33 @@ test("every request of a worker conversation carries the same skill block, also 
 		assert.equal(skillBlocks(second!), 1);
 		const prefix = (messages: any[]) => JSON.stringify(messages.slice(0, messages.indexOf(firstUser(messages)) + 1));
 		assert.equal(prefix(second!), prefix(first!));
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("skills that arrive between the tool rounds of a run add the block after what was sent, where it stays", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		let current: readonly SearchableSkill[] = [];
+		const requests = await workerRequests(() => { const seen = current; current = skills; return seen; }, ["skill_search"], ["audit security vulnerabilities in the login handler", "now check the logout handler"],
+			{ calls: [fauxToolCall("skill_search", { queries: ["gardening"] })] });
+		assert.deepEqual(requests.map(skillBlocks), [0, 1, 1]);
+		assertEarlierUnchanged(requests);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("after a restart with other skills a worker conversation keeps its earlier messages", async () => {
+	const { directory, skills } = await fixture();
+	try {
+		for (const [before, after, blocks] of [[skills, skills.slice(2), 1], [skills.slice(2), skills, 0]] as const) {
+			let current: readonly SearchableSkill[] = before;
+			const requests = await workerRequests(() => { const seen = current; current = after; return seen; }, ["skill_search"], ["audit security vulnerabilities in the login handler", "now check the logout handler"], { restart: true });
+			assert.deepEqual(requests.map(skillBlocks), [blocks, blocks]);
+			assertEarlierUnchanged(requests);
+		}
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}

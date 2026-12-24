@@ -1,8 +1,7 @@
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Type } from "typebox";
-import { defineExtension, defineTool, GenerationTask, hook, ProviderDoc, UserEntry, type Extension, type GenerationHooks, type HookApi, type ToolRegistration } from "@earendil-works/pi-durable";
-import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { defineDoc, defineExtension, defineTool, GenerationTask, hook, UserEntry, type Extension, type GenerationHooks, type HookApi, type TaskRuntime, type ToolRegistration } from "@earendil-works/pi-durable";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 
 export const STATE_ENTRY = "skills-catalog-state";
@@ -344,16 +343,35 @@ export const WORKER_EXTENSION_NAME = "workers.ext.pi-config-skills";
 const HINT_SECTION = "skill_search";
 /** The most of a preloaded SKILL.md body a worker gets: every request of its conversation carries it. */
 const PRELOAD_MAX_CHARS = 12_000;
-/** Conversations whose preload decision is remembered; one that drops out decides again from the same first message. */
-const PRELOAD_MEMO_LIMIT = 256;
 
 type RequestMessages = Parameters<GenerationHooks["beforeRequest"]>[0]["messages"];
 type RequestContext = Parameters<GenerationHooks["beforeRequest"]>[2];
 type UserMessage = Extract<RequestMessages[number], { role: "user" }>;
 
-// Per worker conversation (its provider sessionId): the skill block its requests carry, or null. Decided at its first
-// request and kept, so every request has the same prefix; a later change of the skill index or the tools never moves it.
-const preloads = processState("pi-config.worker-skill-preloads", () => new Map<string, string | null>());
+type Anchor = { role: string; timestamp: number };
+/**
+ * A worker conversation's preload, stored with it so that no restart moves it: the skill block its requests carry, or
+ * null, decided once; `after` is the message the block follows when requests went out before it was decided
+ * (`waiting`), so what they sent stays as it was.
+ */
+const PreloadDoc = defineDoc<{ waiting?: true; block?: string | null; after?: Anchor }>({
+	kind: "pi-config.skill-preload",
+	version: 1,
+	scope: "conversation",
+	history: "rewindable",
+	fork: "asOf",
+	initial: () => ({}),
+	checkpointWhen: () => true,
+});
+
+// HookApi offers no write, and nothing else runs between the decision and the request that has to keep it. A hook is
+// handed its task's runtime (pi-durable 1.11.0, harness/generation.js), so this commits through it; drop the cast once
+// HookApi can write a conversation document.
+const savePreload = (api: HookApi, context: RequestContext, change: { waiting?: true; block?: string | null; after?: Anchor }) =>
+	(api as HookApi & Pick<TaskRuntime<unknown, { phase: string }, unknown, object>, "commit">).commit(async (tx) => {
+		Object.assign(await tx.doc(PreloadDoc, api.conversationId), change);
+		return undefined;
+	}, context);
 
 /** Whether the request's system messages show the skill_search hint, which renders exactly while the tool is offered. */
 function hintShown(messages: RequestMessages) {
@@ -387,8 +405,13 @@ async function decidePreload(messages: RequestMessages, api: HookApi, context: R
 	try { return await loadSkill(match.skill, PRELOAD_MAX_CHARS); } catch { return null; }
 }
 
-/** The request with `block` leading its first user message, the same place in every request of the conversation. */
-function withPreload(messages: RequestMessages, block: string) {
+/**
+ * The request with `block` at the same place in every request of the conversation: as a message after `after`, or
+ * leading the first user message, also once a compaction has replaced the message it followed.
+ */
+function withPreload(messages: RequestMessages, block: string, after: Anchor | undefined) {
+	const anchor = after ? messages.findLastIndex((message) => message.role === after.role && message.timestamp === after.timestamp) : -1;
+	if (anchor >= 0) return { messages: messages.toSpliced(anchor + 1, 0, { role: "user", content: [{ type: "text", text: block }], timestamp: after!.timestamp }) };
 	const index = messages.findIndex((message) => message.role === "user");
 	if (index < 0) return undefined;
 	const user = messages[index] as UserMessage;
@@ -400,7 +423,7 @@ function withPreload(messages: RequestMessages, block: string) {
  * The extension durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) can select: a skill_search
  * tool over the main session's latest skills, and a hint rendered only while the request offers the tool to the model
  * (agent.tools) or to scripts (agent.callable, all that codemode only-mode leaves in agent.tools being codemode).
- * While the hint shows, the skill the worker's task matches (findAutoloadSkill, as the main session autoloads one) leads its first user message in every request: workers rarely search on their own.
+ * While the hint shows, the skill the worker's task matches (findAutoloadSkill, as the main session autoloads one) is in every request (withPreload): workers rarely search on their own.
  */
 export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[]) {
 	const skillSearch = defineTool({
@@ -425,18 +448,21 @@ export function workerSkillsExtension(getSkills: () => readonly SearchableSkill[
 		}],
 		hooks: [hook(GenerationTask, {
 			beforeRequest: async ({ messages }, api, context) => {
-				const sessionId = (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
-				if (sessionId === undefined) return undefined;
-				let block = preloads.get(sessionId);
+				const stored = await api.snapshot(PreloadDoc, api.conversationId, context);
+				let block = stored?.block, after = stored?.after;
 				if (block === undefined) {
 					const skills = getSkills();
 					// The main session's skills are not known yet: decided on a later request, not remembered as none.
-					if (skills.length === 0) return undefined;
+					if (skills.length === 0) {
+						if (!stored?.waiting) await savePreload(api, context, { waiting: true });
+						return undefined;
+					}
 					block = await decidePreload(messages, api, context, skills);
-					if (preloads.size >= PRELOAD_MEMO_LIMIT) preloads.delete(preloads.keys().next().value!);
-					preloads.set(sessionId, block);
+					const last = messages.at(-1);
+					after = block !== null && stored?.waiting && last ? { role: last.role, timestamp: last.timestamp } : undefined;
+					await savePreload(api, context, { block, ...(after ? { after } : {}) });
 				}
-				return block === null ? undefined : withPreload(messages, block);
+				return block === null ? undefined : withPreload(messages, block, after);
 			},
 		})],
 	}) as Extension<ToolRegistration>;
